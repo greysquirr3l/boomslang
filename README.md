@@ -2,7 +2,7 @@
 
 A terminal UI Microsoft Teams client, in Rust.
 
-```
+```asciidoc
 ┌ Chats ────────────┐┌ Messages ──────────────────────────────┐
 │ @ Ada Lovelace    ││  Ada Lovelace  09:14                  │
 │ @ Grace Hopper    ││  the compiler is a lie, the hardware  │
@@ -26,12 +26,10 @@ and call signalling — in the terminal.
 - **Presence** — who is in the chat and what they are doing.
 - **Calls** — create, answer, mute, unmute and hang up a call.
 
-The protocol behind it was recovered from the Microsoft Teams macOS app; the
-map, with citations, is in [reference/PROTOCOL.md](reference/PROTOCOL.md). The
-Teams-native surface the app downloads at run time — chatsvc, the realtime
-channels, and incoming calls — is mapped separately in
-[reference/web/WEB-PROTOCOL.md](reference/web/WEB-PROTOCOL.md). None of that is
-implemented yet; Graph is what boomslang calls.
+The protocol behind it was recovered from the Microsoft Teams macOS app. That
+recovered material is not part of this repository. The Teams-native surface
+the app downloads at run time — chatsvc, the realtime channels, and incoming
+calls — is not implemented yet; Graph is what boomslang calls.
 
 ## Requirements
 
@@ -69,7 +67,7 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    permissions**, and add:
 
    | Permission | Why |
-   |---|---|
+   | --- | --- |
    | `User.Read` | who am I |
    | `Chat.Read` | read chats and their messages |
    | `ChatMessage.Send` | send messages |
@@ -128,7 +126,7 @@ boomslang                     # the TUI
 
 The first run asks you to sign in:
 
-```
+```plaintext
 Open this URL to sign in:
   https://login.microsoftonline.com/<tenant>/oauth2/v2.0/authorize?…
 A browser was opened.
@@ -180,7 +178,7 @@ and the client-credentials grant for the application itself. Both implement
 the same `CredentialSource` port, so the client never knows which one it
 is talking to.
 
-```
+```bash
 src/
   auth/
     types.rs       audience, tenant, client, scopes, Redacted, TokenIdentity
@@ -195,7 +193,7 @@ src/
 ### Keys
 
 | Key | Does |
-|---|---|
+| --- | --- |
 | `Tab` | next pane |
 | `↑` `↓` | move through chats |
 | `Enter` | jump to compose, or send |
@@ -235,13 +233,12 @@ Two limits are worth knowing before you plan around this:
 
 For a user-to-user call in a chat, the Teams client uses its own
 `chatsvc` backend instead, whose request shapes are not in the macOS bundle
-— they live in the web app the app downloads at run time.
-[reference/PROTOCOL.md](reference/PROTOCOL.md#6-what-is-not-in-the-bundle-and-what-that-costs)
-says what that costs and what was checked instead.
+— they live in the web app the app downloads at run time. That surface is
+not implemented in boomslang.
 
 ## Layout
 
-```
+```bash
 src/
   main.rs        CLI, event loop, wiring
   lib.rs         the library half: the client itself
@@ -251,22 +248,8 @@ src/
   teams/         the client façade — the token clients and the API surface
   tui/           ratatui state and rendering
   cornichon_menu.rs  the cornichon widgets, in one place
-reference/       the recovered protocol map, with citations
 ```
-
-## The recovered material
-
-[reference/](reference/) holds the protocol map, the route table, the
-identities and the evidence they cite. It is a consuming corpus: the material
-lives next to the code that depends on it, and every claim cites a line in an
-extract that can be checked.
-
-The extracts under `reference/strings/` contain literals from Microsoft's
-proprietary application. They are committed so the citations resolve — see
-[reference/NOTICE.md](reference/NOTICE.md) before doing anything with this
-repository.
 
 ## Licence
 
-boomslang is MIT. The recovered material in `reference/` is **not** covered
-by that licence; see [reference/NOTICE.md](reference/NOTICE.md).
+boomslang is MIT — the full text is in [LICENSE](LICENSE).
