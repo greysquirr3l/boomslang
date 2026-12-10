@@ -1,0 +1,309 @@
+{
+  "schema": "boomslang-web-routes-v1",
+  "note": "The Teams-native surface recovered from the web bundle the native app downloads at run time. None of this is documented by Microsoft; every row is a literal in the bundle. These routes are NOT implemented in boomslang yet. Graph (api-docs/routes.json) remains the supported path.",
+  "evidence_labels": {
+    "web bundle xref": "A literal in the downloaded Teams web bundle, at the cited evidence line."
+  },
+  "composition_note": "Where a row's full URL is the join of a base and a path that the bundle holds separately, the join rule is an inference, not a literal. Those rows say so in their note.",
+  "citation_note": "Each field carries its own citation, because a row's route, base and audience are usually three different literals in three different places. Every cited line contains the value it is cited for.",
+  "rows": [
+    {
+      "id": "chatsvc.list_conversations",
+      "service": "chatsvc",
+      "method": "GET",
+      "route": "/v1/users/ME/conversations/ALL/properties",
+      "base": "https://teams.live.com/api/csa",
+      "audience": "https://chatsvcagg.teams.microsoft.com",
+      "description": "Property blob for every conversation the user is in.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:76",
+        "base": "web/evidence.txt:3",
+        "audience": "web/evidence.txt:1"
+      },
+      "note": "Base host and v1 path are separate literals; the join is inferred."
+    },
+    {
+      "id": "chatsvc.list_conversation_messages",
+      "service": "chatsvc",
+      "method": "GET",
+      "route": "/v1/users/ME/conversations/ALL/messages",
+      "base": "https://teams.live.com/api/csa",
+      "audience": "https://chatsvcagg.teams.microsoft.com",
+      "description": "Messages across all conversations.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:7",
+        "base": "web/evidence.txt:3",
+        "audience": "web/evidence.txt:1"
+      },
+      "note": "Base host and v1 path are separate literals; the join is inferred."
+    },
+    {
+      "id": "chatsvc.list_threads",
+      "service": "chatsvc",
+      "method": "GET",
+      "route": "/v1/threads",
+      "base": "https://teams.live.com/api/csa",
+      "audience": "https://chatsvcagg.teams.microsoft.com",
+      "description": "Threads (chats and channels) visible to the user.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:8",
+        "base": "web/evidence.txt:3",
+        "audience": "web/evidence.txt:1"
+      },
+      "note": "Base host and v1 path are separate literals; the join is inferred."
+    },
+    {
+      "id": "chatsvc.get_thread_properties",
+      "service": "chatsvc",
+      "method": "GET",
+      "route": "/v1/threads/{threadId}/properties",
+      "base": "https://teams.live.com/api/csa",
+      "audience": "https://chatsvcagg.teams.microsoft.com",
+      "description": "Properties of one thread.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:8",
+        "base": "web/evidence.txt:3",
+        "audience": "web/evidence.txt:1"
+      },
+      "note": "Base host and v1 path are separate literals; the join is inferred."
+    },
+    {
+      "id": "chatsvc.list_thread_members",
+      "service": "chatsvc",
+      "method": "GET",
+      "route": "/v1/threads/{threadId}/members",
+      "base": "https://teams.live.com/api/csa",
+      "audience": "https://chatsvcagg.teams.microsoft.com",
+      "description": "Members of one thread.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:77",
+        "base": "web/evidence.txt:3",
+        "audience": "web/evidence.txt:1"
+      },
+      "note": "Base host and v1 path are separate literals; the join is inferred."
+    },
+    {
+      "id": "tps.get_push_updates",
+      "service": "tps",
+      "method": "POST",
+      "route": "teams/users/me/metadata/pushupdates",
+      "base": "https://teams.microsoft.com/api/tps",
+      "version": "/api/v1/",
+      "audience": "https://chatsvcagg.teams.microsoft.com",
+      "description": "Teams push service: drain the pending notification queue. Continuation token in the x-ms-continuation header.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:22",
+        "base": "web/evidence.txt:20",
+        "version": "web/evidence.txt:20",
+        "audience": "web/evidence.txt:21"
+      },
+      "note": "host + version + path are separate literals; the join is inferred."
+    },
+    {
+      "id": "tps.get_push_updates_cloud",
+      "service": "tps",
+      "method": "POST",
+      "route": "teams/users/me/metadata/pushupdates",
+      "base": "https://teams.cloud.microsoft/api/tps",
+      "version": "/api/v1/",
+      "audience": "https://chatsvcagg.teams.microsoft.com",
+      "description": "Teams push service, cloud host variant.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:22",
+        "base": "web/evidence.txt:19",
+        "version": "web/evidence.txt:19",
+        "audience": "web/evidence.txt:21"
+      },
+      "note": "host + version + path are separate literals; the join is inferred."
+    },
+    {
+      "id": "trouter.connect_client",
+      "service": "trouter",
+      "method": "GET",
+      "route": "/v3/c",
+      "base": "wss://go.trouter.teams.microsoft.com",
+      "description": "Trouter websocket, client channel. Authenticated with Authorization and X-Skypetoken; falls back to xhr-polling.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:24",
+        "base": "web/evidence.txt:24"
+      }
+    },
+    {
+      "id": "trouter.connect_anonymous",
+      "service": "trouter",
+      "method": "GET",
+      "route": "/v4/a",
+      "base": "wss://go.trouter.teams.microsoft.com",
+      "description": "Trouter websocket, anonymous channel. Derived from the client URL by the bundle's own rewrite of /v3/c to /v4/a.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:26",
+        "base": "web/evidence.txt:24"
+      },
+      "note": "The v3/c to v4/a rewrite is a literal; the host is inherited from the client URL, so the joined URL is an inference."
+    },
+    {
+      "id": "trouter.connect_default_skype",
+      "service": "trouter",
+      "method": "GET",
+      "route": "/v4/a",
+      "base": "https://go.trouter.skype.com",
+      "description": "Trouter default endpoint from the service configuration.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:25",
+        "base": "web/evidence.txt:25"
+      }
+    },
+    {
+      "id": "trouter.register",
+      "service": "trouter",
+      "method": "POST",
+      "route": "/prod/v2/registrations",
+      "base": "https://teams.microsoft.com/registrar",
+      "description": "Registrar: register the client for Trouter delivery and obtain the connection record.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:27",
+        "base": "web/evidence.txt:27"
+      }
+    },
+    {
+      "id": "trouter.register_skype",
+      "service": "trouter",
+      "method": "POST",
+      "route": "/prod/v2/registrations",
+      "base": "https://edge.skype.com/registrar",
+      "description": "Registrar default endpoint from the service configuration.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:28",
+        "base": "web/evidence.txt:28"
+      }
+    },
+    {
+      "id": "calling.get_chat_user_role",
+      "service": "calling",
+      "method": "POST",
+      "route": "conv/participants/getParticipant",
+      "base": "https://api.conv.skype.com/",
+      "audience": "skypeXTokenAuthResource",
+      "description": "Calling conversation service: the caller's role in a meeting join URL.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:44",
+        "base": "web/evidence.txt:4",
+        "audience": "web/evidence.txt:78"
+      },
+      "note": "The base is spelled with a trailing slash in the bundle."
+    },
+    {
+      "id": "authz.v2",
+      "service": "authz",
+      "method": "GET",
+      "route": "/api/authsvc/v1.0/authzcore",
+      "base": "https://teams.microsoft.com",
+      "description": "Teams authorisation service, v2.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:49",
+        "base": "web/evidence.txt:49"
+      }
+    }
+  ],
+  "deep_links": [
+    {
+      "id": "deeplink.start_call",
+      "service": "deeplink",
+      "method": "GET",
+      "route": "/l/call/0/0",
+      "base": "https://${this.domain}",
+      "description": "Deep link that places a call to the named targets. Query parameters: users (comma-separated, URI-encoded), withVideo, source. The web app parses this path and turns it into targets and requested modalities.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:80",
+        "base": "web/evidence.txt:79"
+      },
+      "note": "The host is injected at run time, so the bundle does not fix it. teams.microsoft.com is the resolved value: the native app's own strings carry the same deep-link shape as msteams://teams.microsoft.com/l/chat/newchat/conversations (strings/MSTeams.txt:14959). This link PLACES a call to the named targets; it does not join a call that is already ringing."
+    },
+    {
+      "id": "deeplink.start_call_scheme",
+      "service": "deeplink",
+      "method": "GET",
+      "route": "/l/call/0/0",
+      "base": "${rj.F1}://${rj.$p}",
+      "description": "Scheme-qualified form of the call deep link, for handing to the desktop app.",
+      "evidence": "web bundle xref",
+      "citations": {
+        "route": "web/evidence.txt:83",
+        "base": "web/evidence.txt:83"
+      }
+    }
+  ],
+  "audiences": [
+    {
+      "audience": "https://chatsvcagg.teams.microsoft.com",
+      "for": "chatsvc and the teams push service",
+      "evidence": "web bundle xref",
+      "citations": {
+        "audience": "web/evidence.txt:1"
+      }
+    },
+    {
+      "audience": "https://chatsvcagg.gcc.teams.microsoft.com",
+      "for": "chatsvc in the GCC sovereign cloud",
+      "evidence": "web bundle xref",
+      "citations": {
+        "audience": "web/evidence.txt:2"
+      }
+    },
+    {
+      "audience": "https://api.spaces.skype.com",
+      "for": "the middle tier",
+      "evidence": "web bundle xref",
+      "citations": {
+        "audience": "web/evidence.txt:46"
+      }
+    },
+    {
+      "audience": "https://mtsvc.fl.teams.microsoft.com/teams.mt.readwrite",
+      "for": "the mt v2 service",
+      "evidence": "web bundle xref",
+      "citations": {
+        "audience": "web/evidence.txt:47"
+      }
+    },
+    {
+      "audience": "https://groupssvc.fl.teams.microsoft.com/teams.readwrite",
+      "for": "the groups service",
+      "evidence": "web bundle xref",
+      "citations": {
+        "audience": "web/evidence.txt:48"
+      }
+    },
+    {
+      "audience": "https://ic3.teams.office.com",
+      "for": "the IC3 media gateway, CAE token",
+      "evidence": "web bundle xref",
+      "citations": {
+        "audience": "web/evidence.txt:50"
+      }
+    },
+    {
+      "audience": "https://recordersvc.fl.teams.microsoft.com/access_recorder_service",
+      "for": "the recorder service",
+      "evidence": "web bundle xref",
+      "citations": {
+        "audience": "web/evidence.txt:51"
+      }
+    }
+  ]
+}

@@ -1,0 +1,352 @@
+{
+  "schema": "boomslang-routes-v1",
+  "note": "The HTTP surface boomslang depends on. Rows are either documented by Microsoft or recovered from the analysed bundle; the evidence field says which.",
+  "evidence_labels": {
+    "public documentation": "Microsoft Learn documents the route, its method and its permissions.",
+    "string xref": "A literal in the analysed bundle, at the cited line."
+  },
+  "rows": [
+    {
+      "id": "graph.list_chats",
+      "service": "graph",
+      "method": "GET",
+      "route": "/me/chats",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Chat.ReadBasic, Chat.Read, Chat.ReadWrite",
+      "description": "The signed-in user's chats.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.list_messages",
+      "service": "graph",
+      "method": "GET",
+      "route": "/chats/{chat-id}/messages",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Chat.Read",
+      "description": "Messages in a chat, newest first.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.send_message",
+      "service": "graph",
+      "method": "POST",
+      "route": "/chats/{chat-id}/messages",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "ChatMessage.Send",
+      "description": "Send a plain-text chat message.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.get_presences",
+      "service": "graph",
+      "method": "POST",
+      "route": "/communications/getPresencesByUserId",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Presence.Read.All",
+      "description": "Presence for up to 650 user ids.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.create_call",
+      "service": "graph",
+      "method": "POST",
+      "route": "/communications/calls",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Calls.Initiate.All (application only)",
+      "description": "Place an outgoing call. Delegated permission is not supported for this route.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.get_call",
+      "service": "graph",
+      "method": "GET",
+      "route": "/communications/calls/{call-id}",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Calls.Read.All (application)",
+      "description": "Call state and participants.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.answer_call",
+      "service": "graph",
+      "method": "POST",
+      "route": "/communications/calls/{call-id}/answer",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Calls.ReadWrite.All (application)",
+      "description": "Answer an incoming call.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.mute_call",
+      "service": "graph",
+      "method": "POST",
+      "route": "/communications/calls/{call-id}/mute",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Calls.ReadWrite.All (application)",
+      "description": "Mute yourself.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.unmute_call",
+      "service": "graph",
+      "method": "POST",
+      "route": "/communications/calls/{call-id}/unmute",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Calls.ReadWrite.All (application)",
+      "description": "Unmute yourself.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.terminate_call",
+      "service": "graph",
+      "method": "DELETE",
+      "route": "/communications/calls/{call-id}",
+      "base": "https://graph.microsoft.com/v1.0",
+      "permission": "Calls.ReadWrite.All (application)",
+      "description": "Hang up.",
+      "evidence": "public documentation"
+    },
+    {
+      "id": "graph.me_photo",
+      "service": "graph",
+      "method": "GET",
+      "route": "/v1.0/me/photo/$value",
+      "base": "https://graph.microsoft.com",
+      "permission": "User.Read",
+      "description": "The signed-in user's photo. Used by the app itself for the avatar.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:9918"
+    },
+    {
+      "id": "graph.organization",
+      "service": "graph",
+      "method": "GET",
+      "route": "/v1.0/organization?$select=displayName",
+      "base": "https://graph.microsoft.com",
+      "permission": "User.Read",
+      "description": "The signed-in organisation name. Used by the app itself.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:9919"
+    },
+    {
+      "id": "auth.device_code",
+      "service": "identity",
+      "method": "POST",
+      "route": "/oauth2/v2.0/devicecode",
+      "base": "https://login.microsoftonline.com/{tenant}",
+      "permission": "none",
+      "description": "RFC 8628 device code request. The flow is implemented in the app's identity SDK; the path itself is composed at runtime, so only the flow is recovered here.",
+      "evidence": "public documentation",
+      "citation": "strings/OneAuth.txt:8781"
+    },
+    {
+      "id": "auth.token",
+      "service": "identity",
+      "method": "POST",
+      "route": "/oauth2/v2.0/token",
+      "base": "https://login.microsoftonline.com/{tenant}",
+      "permission": "none",
+      "description": "Token, refresh and device-code-grant exchange.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:11158"
+    },
+    {
+      "id": "auth.authorize",
+      "service": "identity",
+      "method": "GET",
+      "route": "/oauth2/v2.0/authorize",
+      "base": "https://login.microsoftonline.com/{tenant}",
+      "permission": "none",
+      "description": "Interactive authorisation.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:33660"
+    },
+    {
+      "id": "auth.oidc_metadata",
+      "service": "identity",
+      "method": "GET",
+      "route": "/.well-known/openid-configuration",
+      "base": "https://login.microsoftonline.com/{tenant}",
+      "permission": "none",
+      "description": "Authority metadata.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:8672"
+    },
+    {
+      "id": "auth.hrd",
+      "service": "identity",
+      "method": "GET",
+      "route": "/odc/v2.1/hrd",
+      "base": "https://odc.officeapps.live.com",
+      "permission": "none",
+      "description": "Home realm discovery: which authority owns this account.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:9959"
+    },
+    {
+      "id": "teams.chatsvc",
+      "service": "teams",
+      "method": "ANY",
+      "route": "/api/chatsvc/*",
+      "base": "https://teams.microsoft.com",
+      "permission": "bearer (chatsvc audience)",
+      "description": "The Teams chat service. Named by the app's own network rules and outage tooling.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:21260"
+    },
+    {
+      "id": "teams.mt",
+      "service": "teams",
+      "method": "ANY",
+      "route": "/api/mt",
+      "base": "https://teams.microsoft.com",
+      "permission": "bearer",
+      "description": "The Teams core backend (MT).",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:23144"
+    },
+    {
+      "id": "teams.apps",
+      "service": "teams",
+      "method": "ANY",
+      "route": "/api/apps",
+      "base": "https://teams.microsoft.com",
+      "permission": "bearer",
+      "description": "The Teams apps platform.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:23146"
+    },
+    {
+      "id": "teams.csa",
+      "service": "teams",
+      "method": "ANY",
+      "route": "/api/csa",
+      "base": "https://teams.microsoft.com",
+      "permission": "bearer",
+      "description": "The CSA service.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:23148"
+    },
+    {
+      "id": "teams.csa_df",
+      "service": "teams",
+      "method": "ANY",
+      "route": "/api/csa-df",
+      "base": "https://teams.microsoft.com",
+      "permission": "bearer",
+      "description": "The CSA data-fabric service.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:23150"
+    },
+    {
+      "id": "substrate.search_events",
+      "service": "substrate",
+      "method": "POST",
+      "route": "/search/api/v1/events",
+      "base": "https://substrate.office.com",
+      "permission": "bearer (substrate audience)",
+      "description": "Substrate search telemetry.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:22037"
+    },
+    {
+      "id": "substrate.search_suggestions",
+      "service": "substrate",
+      "method": "GET",
+      "route": "/search/api/v1/suggestions",
+      "base": "https://substrate.office.com",
+      "permission": "bearer (substrate audience)",
+      "description": "Substrate search suggestions.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:22036"
+    },
+    {
+      "id": "substrate.search_init",
+      "service": "substrate",
+      "method": "POST",
+      "route": "/search/api/v2/init",
+      "base": "https://substrate.office.com",
+      "permission": "bearer (substrate audience)",
+      "description": "Substrate search session init.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:22038"
+    },
+    {
+      "id": "substrate.profile",
+      "service": "substrate",
+      "method": "GET",
+      "route": "/profileb2/v2.0/me/V1Profile",
+      "base": "https://substrate.office.com",
+      "permission": "https://substrate.office.com/.default",
+      "description": "The signed-in user's Substrate profile.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:10560"
+    },
+    {
+      "id": "substrate.image",
+      "service": "substrate",
+      "method": "GET",
+      "route": "/imageB2/v1.0/me/image/$value",
+      "base": "https://substrate.office.com",
+      "permission": "https://substrate.office.com/.default",
+      "description": "The signed-in user's Substrate image.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:10561"
+    },
+    {
+      "id": "ecs.config",
+      "service": "ecs",
+      "method": "GET",
+      "route": "/config/v1/{namespace}/{id}",
+      "base": "https://config.teams.microsoft.com",
+      "permission": "none (public, tenant-token addressed)",
+      "description": "The Experimentation and Config Service. Namespaces, per-ring values, boolean change gates.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:8440"
+    },
+    {
+      "id": "ecs.change_gates",
+      "service": "ecs",
+      "method": "GET",
+      "route": "/config/v1/OneAuth-MSAL/ChangeGates",
+      "base": "https://config.teams.microsoft.com",
+      "permission": "none",
+      "description": "The boolean feature gates for the OneAuth namespace.",
+      "evidence": "string xref",
+      "citation": "strings/OneAuth.txt:8566"
+    },
+    {
+      "id": "media.pods",
+      "service": "media",
+      "method": "ANY",
+      "route": "/*.pods.officeapps.live.com",
+      "base": "https://pods.officeapps.live.com",
+      "permission": "bearer",
+      "description": "The calling media stack (one host per region).",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:20037"
+    },
+    {
+      "id": "telemetry.onecollector",
+      "service": "telemetry",
+      "method": "POST",
+      "route": "/OneCollector/1.0/",
+      "base": "https://teams.events.data.microsoft.com",
+      "permission": "none",
+      "description": "OneCollector telemetry endpoint.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:20736"
+    },
+    {
+      "id": "web.boot",
+      "service": "teams",
+      "method": "GET",
+      "route": "/v2/?skipauthstrap=1",
+      "base": "https://teams.live.com",
+      "permission": "bearer",
+      "description": "The web client the native shell loads, with the auth handshake skipped because the shell signs in itself.",
+      "evidence": "string xref",
+      "citation": "strings/MSTeams.txt:13578"
+    }
+  ]
+}

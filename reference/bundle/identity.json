@@ -1,0 +1,42 @@
+{
+  "schema": "boomslang-binary-identity-v1",
+  "analysed_on": "2026-12-10",
+  "target": {
+    "bundle": "Microsoft Teams.app",
+    "bundle_id": "com.microsoft.teams2",
+    "version": "26304.1206.5384.1209",
+    "minimum_system": "14.0",
+    "platform": "macOS 26.2 / Xcode 26.3",
+    "architecture": [
+      "arm64"
+    ],
+    "codename": "Aperitif"
+  },
+  "binaries": [
+    {
+      "name": "MSTeams",
+      "sha256": "2ad42f54f8ad88298e8778c0c888cb16a78268411375aa6d834f07282c8078e3",
+      "bytes": 29353872,
+      "role": "the native shell"
+    },
+    {
+      "name": "OneAuth",
+      "sha256": "f3e0804492a0553055dc2a1e113465d75fdafaf5cd8936d723809bbd5e20a0e2",
+      "bytes": 7884176,
+      "role": "Microsoft identity SDK (MSAL + account library)"
+    },
+    {
+      "name": "libskypert.dylib",
+      "sha256": "88d12ba7fd9e7af039188f0215260ae5fb505ff04834aa31076c2bdc17332aa8",
+      "bytes": 6255488,
+      "role": "Skype calling stack"
+    },
+    {
+      "name": "libSlimCoreWebview2.dylib",
+      "sha256": "409ad51be405f92bbc2c3c1bdf9c7cafd91764b473a1fe1271f248cf65a322c9",
+      "bytes": 20743136,
+      "role": "WebView2 host (SlimCore)"
+    }
+  ],
+  "note": "The app bundle is not committed. It was analysed in place; this record identifies it so a reader can check the finding against the same build."
+}

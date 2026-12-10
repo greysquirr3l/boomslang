@@ -1,0 +1,119 @@
+# Evidence spec for the Teams web bundle.
+#
+# Format: id <TAB> asset <TAB> needle <TAB> label
+#
+# `needle` is a literal substring of the named asset in the downloaded
+# bundle (out/teams-web/assets). The extractor takes the first match and
+# emits one evidence line per entry, in this order.
+#
+# Regenerate with:
+#   python3 tools/extract_web_evidence.py \
+#     --assets out/teams-web/assets \
+#     --spec reference/web/spec.tsv \
+#     --output reference/web/evidence.txt --json
+#
+# --- chatsvc / CSA: token audience and host -------------------------------
+csa-token-audience	async-entry-18bb9ebb66412e60.js	CSA_AAD_KEY="https://chatsvcagg.teams.microsoft.com"	chatsvc AAD token audience
+csa-token-audience-gcc	config-life-dd80016753dfc7ca.js	csaResource:[{region:["gcc"],value:"https://chatsvcagg.gcc.teams.microsoft.com"}]	GCC sovereign chatsvc audience
+csa-host	config-life-dd80016753dfc7ca.js	csaService:{apiConstants:[{value:{host:"https://teams.live.com/api/csa"}}]	CSA service host
+csa-host-conv	services-chat-7b4553a0ebaabe54.js	"https://api.conv.skype.com/"	legacy CSA host used by the calling conversation service
+csa-header	async-entry-18bb9ebb66412e60.js	XChatserviceEndpoint="x-csendpoint"	chatsvc routing header
+csa-continuation	services-chat-7b4553a0ebaabe54.js	"x-ms-continuation":t||""	continuation-token header
+csa-paths-conversations	services-chat-7b4553a0ebaabe54.js	/v1/users/ME/conversations/ALL/messages	chatsvc conversation messages path
+csa-paths-threads	services-chat-7b4553a0ebaabe54.js	/v1/threads/{threadId}/properties	chatsvc thread properties path
+csa-single-subscription	config-life-dd80016753dfc7ca.js	enableSingleChatServiceSubscription:[{value:!1}]	single chatsvc subscription flag
+csa-use-host-from-gtm	config-life-dd80016753dfc7ca.js	useHostFromGtmTable:[{value:!1}]	chatsvc host from GTM table flag
+
+# --- chatsvc realtime channel: long poll ----------------------------------
+chatsvc-longpoll-url	services-chat-endpoint-provider-995ea2cb1fe23465.js	n.subscriptions&&n.subscriptions[0]&&n.subscriptions[0].longPollUrl	long poll URL taken from the create-endpoint response
+chatsvc-endpoint-sync	services-chat-endpoint-provider-995ea2cb1fe23465.js	"internaldata","sync_endpoint"	ECS namespace 7 internaldata sync_endpoint
+chatsvc-endpoint-id	services-chat-endpoint-provider-995ea2cb1fe23465.js	this._endpointId=(0,o.v4)()	locally generated endpoint id fallback
+chatsvc-active-endpoint	services-chat-endpoint-provider-995ea2cb1fe23465.js	this._chatService.postActiveEndpoint(this._isActiveUrl)	active-URL keepalive
+chatsvc-channel-trouter	services-chat-7b4553a0ebaabe54.js	channelType:"TrouterPush",interestedResources:ed	TrouterPush channel subscribed at endpoint creation
+chatsvc-channel-push	services-chat-7b4553a0ebaabe54.js	channelType:"PushNotification",interestedResources:ed	PushNotification channel subscribed at endpoint creation
+chatsvc-interested-resources	services-chat-7b4553a0ebaabe54.js	"Agent,Presence2015,MessageProperties,CustomUserProperties,NotificationStream,SupportsSkipRosterFromThreads"	subscribed resource scope
+chatsvc-poll-timeout	services-chat-7b4553a0ebaabe54.js	activeTimeoutCNSDefaultValue||135	long poll timeout in seconds
+
+# --- Teams push service (TPS) ---------------------------------------------
+push-service-endpoints	config-life-dd80016753dfc7ca.js	host:"https://teams.cloud.microsoft/api/tps",version:"/api/v1/"	push service host and version
+push-service-endpoints-ms	config-life-dd80016753dfc7ca.js	host:"https://teams.microsoft.com/api/tps",version:"/api/v1/"	push service host and version (client)
+push-service-resource	config-life-dd80016753dfc7ca.js	resource:"https://chatsvcagg.teams.microsoft.com",host:"https://teams.microsoft.com/api/tps"	push service token resource
+push-service-url	services-chat-7b4553a0ebaabe54.js	url:"teams/users/me/metadata/pushupdates",method:"POST"	push updates endpoint
+push-service-retry	config-life-dd80016753dfc7ca.js	pushUpdatesMaxRetryTimeMs:32e4	push updates retry budget
+
+# --- Trouter: the websocket signalling channel ------------------------------
+trouter-v3-url	config-life-dd80016753dfc7ca.js	trouterServiceUrl:[{value:"wss://go.trouter.teams.microsoft.com/v3/c"}]	Trouter websocket URL
+trouter-v4a-url	config-life-dd80016753dfc7ca.js	trouterDefaultEndpoint:[{value:"https://go.trouter.skype.com/v4/a"}]	Trouter anonymous endpoint
+trouter-v3-to-v4a	648378-56a5a3527cf9ed7b.js	o.replace(/\/v3\/c$/,"/v4/a")	Trouter URL rewrite for the pluginless stack
+trouter-registrar-url	config-life-dd80016753dfc7ca.js	registrarServiceUrl:[{value:"https://teams.microsoft.com/registrar/prod/v2/registrations"}]	registrar endpoint
+trouter-registrar-skype	config-life-dd80016753dfc7ca.js	registrarDefaultEndpoint:[{value:"https://edge.skype.com/registrar/prod/v2/registrations"}]	registrar default endpoint
+trouter-registration-ttl	config-life-dd80016753dfc7ca.js	registrationMaxTTLInSeconds:[{value:604800}]	registration TTL
+trouter-web-registrar-ttl	config-life-dd80016753dfc7ca.js	webRegistrarTtlInSeconds:[{value:3600}]	web registration TTL
+trouter-registrar-config	648378-56a5a3527cf9ed7b.js	registrationId:this.endpointId,registrarServiceUrl:s,registrarTtlInSeconds:i	registrar registration payload
+trouter-pnh-config	648378-56a5a3527cf9ed7b.js	pnhAppId:t.incomingCalls.pnhAppId,pnhTemplate:t.incomingCalls.pnhTemplate,pnhContext:t.incomingCalls.pnhContext	push-notification-handler config for incoming calls
+trouter-websocket-fallback	cmd-trouter-cbd5e399841295aa.js	/v4/c falling back to longpoll	websocket fallback to long poll
+trouter-longpoll-transport	cmd-trouter-cbd5e399841295aa.js	xhr-polling	xhr-polling transport
+trouter-skype-token	cmd-trouter-cbd5e399841295aa.js	X-Skypetoken	Skype token header
+trouter-connection-shape	cmd-trouter-cbd5e399841295aa.js	this.connectionId=t,this.connectedClientId=e,this.domId=n,this.url=i,this.c2cUrlBase=o,this.expirationTsSec=s	Trouter connection record
+trouter-message-id-header	v2/worker/precompiled-shared-worker-610392a5d6391fe5.js	trouterHeader="X-Microsoft-Skype-Message-ID"	Trouter correlation header
+trouter-registrar-service-url	600612-9942d4028186c647.js	notificationStackSlimcore	notification stack config
+trouter-calling-intents	600612-9942d4028186c647.js	enableCallingIntents:!0	calling intents enabled
+
+# --- service registry and geo routing --------------------------------------
+service-registry-core	async-entry-18bb9ebb66412e60.js	chatSvcAggAfd:r,eventService:r,teamsPushServiceAfd:r	named service registry
+service-registry-calling	async-entry-18bb9ebb66412e60.js	calling_conversationServiceUrl:r,calling_conversationServiceCaptchaUrl:r,calling_TeamsCopilotAggregatorUrl:r,calling_trouterUrl:r,calling_registrarUrl:r	calling entries in the service registry
+gtm-chat-host	async-entry-18bb9ebb66412e60.js	regionGtm("chatSvcAggAfd")	chatsvc host resolved from the GTM region table
+gtm-middle-tier	services-chat-7b4553a0ebaabe54.js	e.discover.regionGtm("middleTier")	middle tier host resolved from the GTM region table
+calling-conversation-endpoint	services-chat-7b4553a0ebaabe54.js	url:"conv/participants/getParticipant"	calling conversation service endpoint
+middle-tier-key	async-entry-18bb9ebb66412e60.js	MT_KEY="middleTier"	middle tier registry key
+mt-aad-key	async-entry-18bb9ebb66412e60.js	MT_AAD_KEY="https://api.spaces.skype.com"	middle tier AAD key
+aad-v2-tfl	async-entry-18bb9ebb66412e60.js	AAD_V2_TFL="https://mtsvc.fl.teams.microsoft.com/teams.mt.readwrite"	mt v2 audience
+groups-service	async-entry-18bb9ebb66412e60.js	GROUPS_SERVICE="https://groupssvc.fl.teams.microsoft.com/teams.readwrite"	groups service audience
+authz-v2-url	async-entry-18bb9ebb66412e60.js	AUTHZV2_DEFAULT_BASE_URL="https://teams.microsoft.com/api/authsvc/v1.0/authzcore"	authz v2 endpoint
+ic3-gateway	async-entry-18bb9ebb66412e60.js	IC3_GATEWAY_CAE_KEY="https://ic3.teams.office.com"	IC3 media gateway CAE key
+recorder-service	async-entry-18bb9ebb66412e60.js	RECORDER_SERVICE_AADV2_TFL="https://recordersvc.fl.teams.microsoft.com/access_recorder_service"	recorder service audience
+
+# --- notification type vocabulary ------------------------------------------
+notification-type-call	v2/worker/precompiled-shared-worker-610392a5d6391fe5.js	s.Call="call",s.MissedCall="missedCall",s.Voicemail="voicemail"	notification type vocabulary
+notification-type-skype-consumer	v2/worker/precompiled-shared-worker-610392a5d6391fe5.js	s.SkypeConsumerCall="SkypeConsumerCall"	Skype consumer call notification type
+notification-category-call	v2/worker/precompiled-shared-worker-610392a5d6391fe5.js	o.Call="call",o.Meetup="meetup",o.Bot="bot",o.Channel="channel"	notification category vocabulary
+
+# --- incoming call notification shape --------------------------------------
+incoming-call-notification	648378-56a5a3527cf9ed7b.js	CN:[createIncomingCallNotification]: secondaryRingerDevice	incoming call notification builder
+incoming-call-payload	648378-56a5a3527cf9ed7b.js	sourceId:this.getSourceId(e),teamsCallId:e.teamsCallId,callId:e.callId,callerMri:I??""	incoming call notification payload fields	1600
+incoming-call-spam-scam	648378-56a5a3527cf9ed7b.js	M.callType=fv.q.spamCall	spam and scam call classification
+incoming-call-conversation-type	648378-56a5a3527cf9ed7b.js	"huddleGroupCall"===e.conversationType	audio drop-in call conversation type
+meeting-started-notification	648378-56a5a3527cf9ed7b.js	"MeetingStart"!==i.notificationType&&"MeetingStartFromLobby"!==i.notificationType	meeting started notification types
+meeting-started-event-id	648378-56a5a3527cf9ed7b.js	128!==e.eventId	notification event id carrying the meeting start
+meeting-started-initiator	648378-56a5a3527cf9ed7b.js	firstUserToJoinModality	meeting start initiator modality
+calling-notification-service	services-io-calling-0b49d0d76732cb56.js	CallingNotificationService	calling notification service
+calling-notification-action	services-calling-service-adapters-57c267e2ff8437e8.js	AcceptIncomingCallWithVideo	accept-incoming-call action
+
+# --- chatsvc data model ----------------------------------------------------
+message-call-id	r_data-schema-common-3b3a312e759fa8f1.js	callId:5,conversationId:1	call id on a chat message
+message-is-call-started	r_data-schema-common-3b3a312e759fa8f1.js	isCallStartedMessage:2	call started marker on a chat message
+message-activity-type	r_data-schema-common-3b3a312e759fa8f1.js	activityType:1	activity type on a chat message
+conversation-call-button	v2/worker/precompiled-shared-worker-610392a5d6391fe5.js	oneOnOneChatHeaderCallButtonValue:"ChatCallDropdownValue"	call affordance on a one-to-one chat
+conversation-meeting-info	v2/worker/precompiled-shared-worker-610392a5d6391fe5.js	meetingInformation:"MeetingInformation"	meeting information on a conversation
+meeting-join-url	v2/worker/precompiled-shared-worker-610392a5d6391fe5.js	meetingJoinUrl:1	meeting join URL field
+
+# --- joining in a browser --------------------------------------------------
+embed-join-url	config-life-dd80016753dfc7ca.js	https://teams.microsoft.com/convene/meetings?url={joinUrl}&embed=true	browser-joinable meeting embed URL
+msteams-deeplink	350940-7f8fe4415f7f314e.js	msteams:	msteams deep-link scheme handler
+
+# --- the web app itself ----------------------------------------------------
+bootstrap-container-version	bootstrap.html	containerVer" content="26110101445"	web app container version
+bootstrap-cdn	bootstrap.html	tflteams.public.onecdn.static.microsoft	web bundle CDN host
+bootstrap-sw-manifest	serviceworker.js	sw-manifest-1fb4e173b2e4e5d5c427.json	service worker asset manifest
+calling-electron-bundle	calling-electron-52962ddec0c8c2e8.js	skype-calling-electron	the Skype calling media stack shipped in the web bundle
+chatsvc-paths-conversation-properties	services-chat-7b4553a0ebaabe54.js	/v1/users/ME/conversations/ALL/properties	chatsvc conversation properties path
+chatsvc-paths-thread-members	services-chat-7b4553a0ebaabe54.js	/v1/threads/{threadId}/members	chatsvc thread members path
+calling-skype-x-token	services-chat-7b4553a0ebaabe54.js	skypeXTokenAuthResource	calling conversation service auth resource
+
+# --- call deep links -------------------------------------------------------
+call-deeplink-builder	985817-8177f9943823232f.js	https://${this.domain}/l/call/0/0?	browser call deep link builder
+call-deeplink-handler	914041-138a59f9fffa8470.js	"/l/call/0/0"!=e.pathname	the web app recognises the call deep link path
+call-deeplink-params	914041-138a59f9fffa8470.js	n="true"==e.searchParams.get("withVideo")	call deep link withVideo parameter
+call-deeplink-modalities	914041-138a59f9fffa8470.js	requestedModalities:n?[eE.u.Audio,eE.u.Video]:[eE.u.Audio	call deep link targets and modalities
+call-deeplink-scheme	apps-platform-service-enpoints-1c6c936b40cba7a2.js	${rj.F1}://${rj.$p}/l/call/0/0?	call deep link with scheme and host from configuration
+

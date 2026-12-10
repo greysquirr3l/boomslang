@@ -1,0 +1,71 @@
+{
+  "schema": "boomslang-identities-v1",
+  "note": "Client ids and redirect URIs recovered from the analysed bundle. The application (client) ids are Microsoft first-party registrations shipped inside Microsoft Teams.app; boomslang does not use them by default.",
+  "aad": {
+    "application_client_ids": [
+      {
+        "value": "1fec8e78-bce4-4aaf-ab1b-5451cc387264",
+        "cited_from": "strings/MSTeams.txt:4380"
+      },
+      {
+        "value": "8ec6bc83-69c8-4392-8f08-b3c986009232",
+        "cited_from": "strings/MSTeams.txt:4383"
+      }
+    ],
+    "redirect_uris": [
+      {
+        "value": "msauth.com.microsoft.teams2://auth",
+        "cited_from": "strings/MSTeams.txt:4381"
+      },
+      {
+        "value": "msauth://Microsoft.AAD.BrokerPlugin",
+        "cited_from": "strings/OneAuth.txt:8662"
+      }
+    ],
+    "broker_resource": {
+      "value": "urn:aad:tb:update:prt/.default",
+      "cited_from": "strings/OneAuth.txt:8663"
+    },
+    "scopes_added_by_default": {
+      "value": [
+        "openid",
+        "offline_access",
+        "profile"
+      ],
+      "cited_from": "strings/OneAuth.txt:12405"
+    }
+  },
+  "authorities": {
+    "commercial": "https://login.microsoftonline.com/{tenant}",
+    "sovereign": [
+      "https://login.microsoftonline.us/",
+      "https://login.partner.microsoftonline.cn/",
+      "https://login.microsoftonline.microsoft.scloud/",
+      "https://login.sovcloud-identity.de/",
+      "https://login.sovcloud-identity.fr/",
+      "https://login.microsoftonline.eaglex.ic.gov/"
+    ],
+    "cited_from": "strings/OneAuth.txt:8401"
+  },
+  "graph": {
+    "commercial": "https://graph.microsoft.com/v1.0",
+    "sovereign": [
+      "https://graph.microsoft.us",
+      "https://microsoftgraph.chinacloudapi.cn",
+      "https://graph.svc.sovcloud.fr",
+      "https://graph.svc.sovcloud.de"
+    ],
+    "cited_from": "strings/OneAuth.txt:8408"
+  },
+  "ecs_config_hosts": [
+    "https://config.teams.microsoft.com/config/v1/",
+    "https://config.ecs.dod.teams.microsoft.us/config/v1/",
+    "https://config.ecs.gov.teams.microsoft.us/config/v1/",
+    "https://mooncake.config.teams.microsoft.com/config/v1/",
+    "https://config.ecs.teams.eaglex.ic.gov/config/v1/",
+    "https://config.ecs.teams.microsoft.scloud/config/v1/",
+    "https://c2s.config.ecs.svc.sovcloud.fr/config/v1/",
+    "https://c2s.config.ecs.svc.sovcloud.de/config/v1/"
+  ],
+  "ecs_cited_from": "strings/MSTeams.txt:34951"
+}
