@@ -14,3 +14,7 @@ session.json
 // A superseded copy of the provenance manifest. The manifest is recorded
 // afresh rather than edited, so an older copy is stale by definition.
 reference/PROVENANCE.json.bak
+
+reference/
+.vscode/
+.coraline/
