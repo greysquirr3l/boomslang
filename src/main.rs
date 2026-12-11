@@ -917,7 +917,11 @@ fn open_contacts(app: &mut App) {
         app.toast(
             ToastKind::Info,
             "Nobody to write to",
-            "there are no chats to take people from",
+            if app.live {
+                "there are no chats to take people from"
+            } else {
+                "the chats are still loading"
+            },
         );
         return;
     }
@@ -931,7 +935,11 @@ fn start_new_chat(app: &mut App) {
         app.toast(
             ToastKind::Info,
             "Nobody to write to",
-            "there are no chats to take people from",
+            if app.live {
+                "there are no chats to take people from"
+            } else {
+                "the chats are still loading"
+            },
         );
         return;
     }
@@ -1415,10 +1423,14 @@ fn send_new_chat(app: &mut App, ctx: &Ctx, text: String) {
         let chat = match client.create_chat(&my_id, &recipient.user_id).await {
             Ok(chat) => chat,
             Err(err) => {
-                let _ = tx.send(AppEvent::NewChatFailed(
-                    needs_scope(&err, "Chat.Create", false),
-                    text,
-                ));
+                // Graph says nothing useful when a permission is
+                // missing; the token says whether it is there.
+                let reason = if client.has_scope("Chat.Create") {
+                    describe(&err)
+                } else {
+                    needs_scope(&err, "Chat.Create", false)
+                };
+                let _ = tx.send(AppEvent::NewChatFailed(reason, text));
                 return;
             }
         };

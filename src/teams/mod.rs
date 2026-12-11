@@ -286,6 +286,11 @@ impl TeamsClient {
         self.graph.get_bytes(url).await
     }
 
+    /// Whether the signed-in person's token carries a scope.
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.identity.scopes().iter().any(|granted| granted == scope)
+    }
+
     /// Starts a chat with one person.
     ///
     /// # Errors
