@@ -26,7 +26,7 @@ use cornichon::{Motion, Palette, ShortcutsGroup, ShortcutsItem};
 use unicode_width::UnicodeWidthStr;
 
 use crate::api::chats::Chat;
-use crate::tui::app::{App, Confirm, Cue, Focus, Overlay};
+use crate::tui::app::{App, Confirm, Cue, Focus, Link, Overlay};
 use crate::tui::fx;
 use crate::tui::messages::{self, View};
 use crate::tui::sidebar::{self, truncate};
@@ -416,16 +416,22 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     app.scroll = app.scroll.min(app.max_scroll);
     let end = total.saturating_sub(app.scroll);
     let start = end.saturating_sub(height);
-    app.links = rendered
-        .links
-        .iter()
-        .filter(|(row, _)| (start..end).contains(row))
-        .map(|(_, href)| href.clone())
-        .collect();
 
     // Short conversations sit at the bottom, the way chats read.
     let shown = end - start;
     let top_pad = height.saturating_sub(shown);
+
+    // Each link keeps the screen row it is on, so that a click can
+    // find it.
+    app.links = rendered
+        .links
+        .iter()
+        .filter(|(row, _)| (start..end).contains(row))
+        .map(|(row, href)| Link {
+            row: inner.y + u16::try_from(row.saturating_sub(start) + top_pad).unwrap_or_default(),
+            href: href.clone(),
+        })
+        .collect();
 
     let mut lines: Vec<Line> = vec![Line::default(); top_pad];
     lines.extend(rendered.lines.into_iter().skip(start).take(shown));
@@ -703,6 +709,16 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         theme.accent
     };
     let mut spans = paint::mode_pill(mode, pill_bg, theme.bg);
+    if !app.mouse {
+        // The mouse is with the terminal, so text can be selected.
+        spans.push(Span::styled(
+            " mouse off ",
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.warn)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
 
     let in_channel = app.selected_chat().is_some_and(Chat::is_channel);
     let hints: &[(&str, &str)] = if app.filter_editing {
@@ -807,6 +823,7 @@ fn help_groups() -> Vec<ShortcutsGroup> {
                 ("E", "cycle motion level"),
                 ("z", "cozy / compact"),
                 ("r", "refresh now"),
+                ("m", "mouse on / off"),
                 ("q  ^C", "quit"),
             ],
         ),
@@ -834,6 +851,7 @@ fn help_groups() -> Vec<ShortcutsGroup> {
                 ("↑↓  j k", "line"),
                 ("Home End", "oldest / newest"),
                 ("o", "open the newest link"),
+                ("click", "open the link under the cursor"),
             ],
         ),
         group(
@@ -1145,5 +1163,45 @@ mod tests {
         let _ = screen(&mut a, 100, 30);
         let _ = screen(&mut a, 100, 30);
         assert!(!a.fx.is_running());
+    }
+
+    #[test]
+    fn a_link_keeps_the_row_it_is_drawn_on() {
+        let mut cache = MessageCache::new();
+        cache.set_chats(vec![Chat {
+            id: "c".into(),
+            topic: Some("Chaos".into()),
+            ..Chat::default()
+        }]);
+        cache.merge_latest(
+            "c",
+            MessagePage {
+                messages: vec![message(
+                    "1",
+                    "Steven Baker",
+                    7,
+                    r#"<p>see <a href="https://example.com">the doc</a></p>"#,
+                )],
+                older: None,
+            },
+        );
+        let mut a = App::new(cache);
+        a.motion = Motion::Off;
+        let text = screen(&mut a, 120, 32);
+        let link = a.links.first().cloned();
+        assert_eq!(
+            link.as_ref().map(|l| l.href.as_str()),
+            Some("https://example.com"),
+            "{:?}",
+            a.links
+        );
+        // The row is where the link is drawn, so a click on it finds it.
+        let rows: Vec<&str> = text.split('\n').collect();
+        let row = link.map_or(0, |l| usize::from(l.row));
+        assert!(
+            rows.get(row).is_some_and(|r| r.contains("the doc")),
+            "row {row} does not hold the link: {:?}",
+            rows.get(row)
+        );
     }
 }

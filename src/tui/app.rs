@@ -129,6 +129,15 @@ const fn splash_minimum(motion: Motion) -> Duration {
     }
 }
 
+/// A link in the message pane, and the row of the screen it is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// The screen row the link sits on.
+    pub row: u16,
+    /// Where it points.
+    pub href: String,
+}
+
 /// Everything the UI draws comes from here.
 pub struct App {
     /// Chats and messages already loaded; the UI only ever reads these.
@@ -215,8 +224,11 @@ pub struct App {
     pub compose_area: Rect,
     /// Whether the terminal window has focus.
     pub term_focused: bool,
+    /// Whether the app holds the mouse. When it does not, the terminal
+    /// is free to select and copy text.
+    pub mouse: bool,
     /// Links in the message pane at the last draw, newest last.
-    pub links: Vec<String>,
+    pub links: Vec<Link>,
     /// Messages that arrived below the view while scrolled up.
     pub new_below: usize,
     /// When chats last synced with Graph.
@@ -302,6 +314,7 @@ impl App {
             messages_area: Rect::default(),
             compose_area: Rect::default(),
             term_focused: true,
+            mouse: true,
             links: Vec::new(),
             new_below: 0,
             last_sync: None,
@@ -345,6 +358,14 @@ impl App {
 
     pub fn selected_chat_id(&self) -> Option<String> {
         self.selected_chat().map(|c| c.id.clone())
+    }
+
+    /// The link on a screen row of the message pane, if there is one.
+    pub fn link_at(&self, row: u16) -> Option<&str> {
+        self.links
+            .iter()
+            .find(|link| link.row == row)
+            .map(|link| link.href.as_str())
     }
 
     pub fn selected_history(&self) -> Option<&History> {
@@ -1465,5 +1486,25 @@ mod tests {
         assert_eq!(app.cues, Vec::<Cue>::new());
         assert_eq!(app.fresh, HashMap::new());
         assert!(!app.animating());
+    }
+
+    #[test]
+    fn a_link_is_found_by_the_row_it_is_on() {
+        let app = App {
+            links: vec![
+                Link {
+                    row: 4,
+                    href: "https://example.com".into(),
+                },
+                Link {
+                    row: 9,
+                    href: "file:///tmp/picture.png".into(),
+                },
+            ],
+            ..App::default()
+        };
+        assert_eq!(app.link_at(9), Some("file:///tmp/picture.png"));
+        assert_eq!(app.link_at(4), Some("https://example.com"));
+        assert_eq!(app.link_at(5), None);
     }
 }

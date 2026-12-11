@@ -23,6 +23,7 @@ pub fn command_menu(theme: &Palette) -> Result<SlashMenu> {
         ("/hide", "Hide the selected chat, or show it again"),
         ("/leave", "Leave the selected group chat"),
         ("/density", "Switch between cozy and compact"),
+        ("/mouse", "Hand the mouse to the terminal, or take it back"),
         ("/motion full", "Every animation, including ambient ones"),
         ("/motion reduced", "Transitions only; nothing moves while idle"),
         ("/motion off", "No animation at all"),

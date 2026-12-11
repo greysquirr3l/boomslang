@@ -35,7 +35,8 @@ and call signalling — in the terminal.
   bubble, tinted with their colour, with corners rounded off in quadrant
   blocks. `z` flattens them (compact density).
 - **Rich text.** Bold, italic, strikethrough, inline and block code,
-  quotes, lists, links (underlined; `o` opens the newest one on screen),
+  quotes, lists, links (underlined; `o` opens the newest one on screen,
+  and a click opens the one under the cursor),
   `@mentions`, and Teams' `<emoji>` tags — all kept when a line wraps.
 - **Everything a message carries.** Quoted replies, reaction chips with
   counts (yours highlighted), files, edits (`✎`), `‼ URGENT` and
@@ -99,7 +100,9 @@ and call signalling — in the terminal.
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
   focus panes. Clicking a section heading folds that section away, and
   clicking it again opens it — the arrow beside the name says which way
-  it is. Narrow terminals show one pane at a time.
+  it is. Clicking a link opens it. Narrow terminals show one pane at a
+  time. `m` hands the mouse back to the terminal, so that text can be
+  selected and copied; `m` again takes it back.
 
 The screenshots are rendered by `cargo run --example screenshots`, from the
 same demo workspace, so they always match the code.
@@ -334,6 +337,7 @@ src/
 | `f` `^F` | search chats |
 | `n` | next unread chat |
 | `o` | open the newest link on screen |
+| `m` | hand the mouse back to the terminal, to select and copy text |
 | `T` `E` `z` | theme, motion, density |
 | `r` | reload |
 | `/` | command palette — themes, motion, density, `/open <id>`, `/call <id>`, `/logout`, `/quit` |

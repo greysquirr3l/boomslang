@@ -177,6 +177,8 @@ enum Action {
     Motion(Option<String>),
     Density,
     OpenLink,
+    /// Hand the mouse back to the terminal, or take it again.
+    ToggleMouse,
     /// Pin the selected chat to the top of the list, or unpin it.
     TogglePin,
     /// Hide the selected chat from the list, or show it again.
@@ -592,6 +594,8 @@ async fn event_loop(
         app.live = true;
     }
     let mut title_unread = usize::MAX;
+    // Whether the terminal is reporting the mouse to the app.
+    let mut mouse_on = true;
 
     let result = loop {
         if app.splash.is_some() && app.splash_done() {
@@ -651,6 +655,16 @@ async fn event_loop(
                     apply_event(&mut app, AppEvent::Messages(chat_id, page));
                 }
             }
+        }
+        // The app holds the mouse until it is handed back, so that
+        // text can be selected and copied in the terminal.
+        if app.mouse != mouse_on {
+            if app.mouse {
+                execute!(terminal.backend_mut(), EnableMouseCapture)?;
+            } else {
+                execute!(terminal.backend_mut(), DisableMouseCapture)?;
+            }
+            mouse_on = app.mouse;
         }
         request_images(&mut app, ctx);
         if app.should_quit {
@@ -1091,6 +1105,7 @@ fn handle_pane_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('E') => Some(Action::Motion(None)),
         KeyCode::Char('z') => Some(Action::Density),
         KeyCode::Char('o') => Some(Action::OpenLink),
+        KeyCode::Char('m') => Some(Action::ToggleMouse),
         KeyCode::Char('i') | KeyCode::Enter => {
             app.focus = Focus::Compose;
             None
@@ -1247,7 +1262,12 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
             }
         }
         MouseEventKind::Down(MouseButton::Left) if app.messages_area.contains(at) => {
-            app.focus = Focus::Messages;
+            // A click on a link opens it; a click on anything else only
+            // takes the focus.
+            match app.link_at(mouse.row).map(str::to_string) {
+                Some(href) => open_href(app, &href),
+                None => app.focus = Focus::Messages,
+            }
             None
         }
         MouseEventKind::Down(MouseButton::Left) if app.compose_area.contains(at) => {
@@ -1280,6 +1300,7 @@ fn command_action(name: &str) -> Action {
         "/search" => Action::Search,
         "/unread" => Action::NextUnread,
         "/density" => Action::Density,
+        "/mouse" => Action::ToggleMouse,
         "/pin" => Action::TogglePin,
         "/hide" => Action::ToggleHidden,
         "/leave" => Action::AskLeave,
@@ -1352,8 +1373,24 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
             );
         }
         Action::OpenLink => open_link(app),
+        Action::ToggleMouse => toggle_mouse(app),
     }
     Ok(())
+}
+
+/// Hand the mouse back to the terminal, so that text can be selected
+/// and copied, or take it back again.
+fn toggle_mouse(app: &mut App) {
+    app.mouse = !app.mouse;
+    let (title, detail) = if app.mouse {
+        ("Mouse taken back", "click and scroll as usual")
+    } else {
+        (
+            "Mouse handed to the terminal",
+            "select and copy text · press m to take it back",
+        )
+    };
+    app.toast(ToastKind::Info, title, detail);
 }
 
 fn refresh(app: &mut App, ctx: &Ctx) {
@@ -1626,17 +1663,22 @@ fn leave(app: &mut App, ctx: &Ctx, chat_id: String) {
     }
 }
 
+/// Open a link in the browser.
+fn open_href(app: &mut App, href: &str) {
+    if open_in_browser(href) {
+        app.toast(ToastKind::Success, "Opened in your browser", href);
+    } else {
+        app.fail(format!("could not open {href}"));
+    }
+}
+
 /// Open the newest link on screen in the browser.
 fn open_link(app: &mut App) {
-    let Some(link) = app.links.last().cloned() else {
+    let Some(href) = app.links.last().map(|link| link.href.clone()) else {
         app.toast(ToastKind::Info, "No link on screen", "scroll to one and press o");
         return;
     };
-    if open_in_browser(&link) {
-        app.toast(ToastKind::Success, "Opened in your browser", link);
-    } else {
-        app.fail(format!("could not open {link}"));
-    }
+    open_href(app, &href);
 }
 
 /// Fetch a chat's newest page, unless a fetch is already on its way.
@@ -2717,5 +2759,29 @@ mod tests {
             }
             other => Err(format!("expected an open, got {other:?}").into()),
         }
+    }
+
+    #[test]
+    fn the_mouse_can_be_handed_back_to_the_terminal() {
+        let mut app = app_with_chats();
+        assert!(app.mouse);
+        toggle_mouse(&mut app);
+        assert!(!app.mouse);
+        toggle_mouse(&mut app);
+        assert!(app.mouse);
+    }
+
+    #[test]
+    fn the_m_key_hands_the_mouse_back() {
+        let mut app = app_with_chats();
+        assert!(matches!(
+            handle_key(&mut app, key(KeyCode::Char('m'))),
+            Some(Action::ToggleMouse)
+        ));
+    }
+
+    #[test]
+    fn the_mouse_command_hands_the_mouse_back() {
+        assert!(matches!(command_action("/mouse"), Action::ToggleMouse));
     }
 }
