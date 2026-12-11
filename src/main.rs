@@ -18,8 +18,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen,
-    LeaveAlternateScreen, SetTitle,
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Position;
@@ -516,7 +515,6 @@ async fn run_tui(config: Config) -> Result<()> {
         format!("{} chats from cache", app.chats().len())
     };
     app.pending_load = Some(Instant::now());
-    open(&mut app, &config);
 
     let ctx = Ctx {
         client: Some(client.clone()),
@@ -530,7 +528,7 @@ async fn run_tui(config: Config) -> Result<()> {
     // Channels change rarely: fetched at the start and on `r`, not on
     // every poll.
     spawn_channels(client, ctx.tx.clone());
-    event_loop(app, &ctx, rx, poll).await
+    event_loop(app, &ctx, rx, poll, &config).await
 }
 
 /// The interface over the made-up workspace, with no network at all.
@@ -543,7 +541,6 @@ async fn run_demo(config: &Config) -> Result<()> {
     configure(&mut app, config);
     app.live = false;
     app.status = "demo — nothing here is real".to_string();
-    open(&mut app, config);
     let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
     let ctx = Ctx {
         client: None,
@@ -552,7 +549,7 @@ async fn run_demo(config: &Config) -> Result<()> {
         pins_path: None,
         sections_path: None,
     };
-    event_loop(app, &ctx, rx, DEMO_CHATTER).await
+    event_loop(app, &ctx, rx, DEMO_CHATTER, config).await
 }
 
 /// Open with the splash, or straight into the reveal.
@@ -574,7 +571,15 @@ async fn event_loop(
     ctx: &Ctx,
     mut rx: mpsc::UnboundedReceiver<AppEvent>,
     poll: Duration,
+    config: &Config,
 ) -> Result<()> {
+    // The terminal is set up before anything reads from it. The keyboard
+    // enhancement probe asks the terminal a question and waits for the
+    // answer, and a reader thread would swallow the answer on its way
+    // past, leaving the app to wait out the whole timeout before it can
+    // draw anything at all.
+    let mut terminal = setup_terminal()?;
+
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<Event>();
     // crossterm's reader is blocking, so it gets its own thread.
     std::thread::spawn(move || {
@@ -585,7 +590,9 @@ async fn event_loop(
         }
     });
 
-    let mut terminal = setup_terminal()?;
+    // The splash opens now the screen can show it, so the time it takes
+    // is time the wordmark, the rain and the snake are on screen for.
+    open(&mut app, config);
     let mut tick = tokio::time::interval(poll);
     tick.tick().await;
     let mut chatter = 0_usize;
@@ -776,9 +783,6 @@ fn save_cache(app: &mut App, path: Option<&Path>) {
     }
 }
 
-/// Whether the terminal reports Shift+Enter apart from Enter.
-static ENHANCED_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
@@ -787,22 +791,19 @@ fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
         EnterAlternateScreen,
         EnableMouseCapture,
         EnableFocusChange,
-        EnableBracketedPaste
+        EnableBracketedPaste,
+        // The kitty keyboard protocol is asked for rather than queried. A
+        // query has to be answered before the app can draw anything, and a
+        // terminal that does not answer leaves the app staring at a blank
+        // screen for a second or more; the flags are pushed instead, which
+        // a terminal that does not know them ignores.
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     )?;
-    if matches!(supports_keyboard_enhancement(), Ok(true)) {
-        execute!(
-            stdout,
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        )?;
-        ENHANCED_KEYS.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     Ok(Terminal::new(CrosstermBackend::new(stdout))?)
 }
 
 fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
-    if ENHANCED_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
-        drop(execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags));
-    }
+    drop(execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags));
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
