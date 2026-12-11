@@ -52,6 +52,20 @@ fn highlighted(text: &str, hits: &[usize], style: Style, hit_style: Style) -> Ve
 
 /// The one line under a chat's name.
 fn preview(app: &App, chat: &Chat) -> (String, bool) {
+    if let Some(channel) = &chat.channel {
+        let kind = match channel.membership_type.as_deref() {
+            Some("private") => "private channel",
+            Some("shared") => "shared channel",
+            _ => "channel",
+        };
+        // Under its team's heading the team goes without saying; search
+        // results gather channels under one heading, so name it there.
+        return if app.filter.is_some() {
+            (format!("{} · {kind}", channel.team_name), true)
+        } else {
+            (kind.to_string(), true)
+        };
+    }
     let Some(last) = &chat.last_message else {
         let kind = match chat.conversation_type.as_deref() {
             Some("group") => format!("group · {} people", chat.members.len()),
@@ -90,10 +104,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let unread = app.unread_chats();
 
     let mut block = pane(&theme, " Chats ", focused, t, app.motion);
+    let chats = app.chats().iter().filter(|c| !c.is_channel()).count();
     let summary = if unread > 0 {
-        format!(" {} · {unread} unread ", app.chats().len())
+        format!(" {chats} · {unread} unread ")
     } else {
-        format!(" {} ", app.chats().len())
+        format!(" {chats} ")
     };
     block = block.title_bottom(Line::from(Span::styled(
         summary,
@@ -113,38 +128,45 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 
     let list = Rect::new(inner.x, inner.y + 2, inner.width, inner.height.saturating_sub(2));
-    let item_height: usize = match app.density {
+    let card_height: u16 = match app.density {
         Density::Cozy => 2,
         Density::Compact => 1,
     };
-    let per_page = (usize::from(list.height) / item_height).max(1);
-
-    // Keep the selection on screen without jumping the list about.
-    let position = visible.iter().position(|i| *i == app.selected).unwrap_or(0);
-    if position < app.sidebar_offset {
-        app.sidebar_offset = position;
-    } else if position >= app.sidebar_offset + per_page {
-        app.sidebar_offset = position + 1 - per_page;
-    }
-    app.sidebar_offset = app
-        .sidebar_offset
-        .min(visible.len().saturating_sub(per_page));
-    app.sidebar_top = list.y;
-    app.sidebar_item_height = u16::try_from(item_height).unwrap_or(1);
+    let rows = layout(app, &visible);
+    let height_of = |row: &Row| match row {
+        Row::Heading(_) => 1,
+        Row::Card(_) => card_height,
+    };
+    app.sidebar_offset = scroll_to_selection(app, &rows, &height_of, list.height);
 
     let now = Utc::now();
-    let lines: Vec<Line> = visible
-        .iter()
-        .skip(app.sidebar_offset)
-        .take(per_page)
-        .filter_map(|&index| app.chats().get(index).map(|chat| (index, chat)))
-        .flat_map(|(index, chat)| card(app, chat, index == app.selected, width, now))
-        .collect();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut hits = Vec::new();
+    let mut y = list.y;
+    for row in rows.iter().skip(app.sidebar_offset) {
+        let height = height_of(row);
+        if y + height > list.bottom() {
+            break;
+        }
+        match row {
+            Row::Heading(name) => lines.push(heading(app, name, width)),
+            Row::Card(index) => {
+                if let Some(chat) = app.chats().get(*index) {
+                    lines.extend(card(app, chat, *index == app.selected, width, now));
+                    hits.push((y, height, *index));
+                }
+            }
+        }
+        y += height;
+    }
+    app.sidebar_hits = hits;
     frame.render_widget(Paragraph::new(lines), list);
 
-    if visible.len() > per_page {
-        let mut state = ScrollbarState::new(visible.len().saturating_sub(per_page))
-            .position(app.sidebar_offset);
+    let total: u16 = rows.iter().map(&height_of).sum();
+    if total > list.height {
+        let before: u16 = rows.iter().take(app.sidebar_offset).map(&height_of).sum();
+        let mut state = ScrollbarState::new(usize::from(total - list.height))
+            .position(usize::from(before));
         frame.render_stateful_widget(
             Scrollbar::new(ScrollbarOrientation::VerticalRight)
                 .begin_symbol(None)
@@ -160,6 +182,75 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             &mut state,
         );
     }
+}
+
+/// A line of the chat list: a section heading, or a chat's card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Row {
+    Heading(String),
+    Card(usize),
+}
+
+/// The list's rows: the visible chats, with a heading wherever the
+/// section changes. A list of chats alone needs no headings.
+fn layout(app: &App, visible: &[usize]) -> Vec<Row> {
+    let sections: Vec<(String, usize)> = visible
+        .iter()
+        .filter_map(|&i| app.chats().get(i).map(|c| (app.section(c), i)))
+        .collect();
+    let headed = sections.iter().any(|(name, _)| name != "Chats");
+    let mut rows = Vec::with_capacity(sections.len() * 2);
+    let mut current: Option<&str> = None;
+    for (name, index) in &sections {
+        if headed && current != Some(name.as_str()) {
+            rows.push(Row::Heading(name.clone()));
+            current = Some(name);
+        }
+        rows.push(Row::Card(*index));
+    }
+    rows
+}
+
+/// The first row to show so the selected card is on screen with its
+/// heading, without jumping the list about and without empty space at
+/// the bottom.
+fn scroll_to_selection(app: &App, rows: &[Row], height_of: &dyn Fn(&Row) -> u16, height: u16) -> usize {
+    let lines = |from: usize, to: usize| -> u16 {
+        rows.iter().take(to).skip(from).map(height_of).sum()
+    };
+    let mut offset = app.sidebar_offset.min(rows.len().saturating_sub(1));
+    if let Some(at) = rows.iter().position(|r| *r == Row::Card(app.selected)) {
+        let top = if at > 0 && matches!(rows.get(at - 1), Some(Row::Heading(_))) {
+            at - 1
+        } else {
+            at
+        };
+        offset = offset.min(top);
+        while offset < at && lines(offset, at + 1) > height {
+            offset += 1;
+        }
+    }
+    while offset > 0 && lines(offset - 1, rows.len()) <= height {
+        offset -= 1;
+    }
+    offset
+}
+
+/// A section heading: the name, then a rule.
+fn heading(app: &App, name: &str, width: usize) -> Line<'static> {
+    let theme = app.theme;
+    let name = truncate(&name.to_uppercase(), width.saturating_sub(4));
+    let rule = width.saturating_sub(name.width() + 3);
+    fill(
+        vec![
+            Span::styled(" ", Style::default()),
+            Span::styled(name, Style::default().fg(theme.faint).add_modifier(Modifier::BOLD)),
+            Span::styled(" ", Style::default()),
+            Span::styled("─".repeat(rule), Style::default().fg(theme.line)),
+        ],
+        width,
+        Style::default().bg(theme.panel),
+    )
 }
 
 /// The search box: the query while searching, a hint otherwise.
@@ -327,9 +418,10 @@ fn preview_line(app: &App, chat: &Chat, bar: Span<'static>, base: Style, count: 
 
 /// The chat under a click in the list, if any.
 pub fn hit(app: &App, row: u16) -> Option<usize> {
-    let height = app.sidebar_item_height.max(1);
-    let offset = usize::from(row.checked_sub(app.sidebar_top)? / height);
-    app.visible_chats().get(app.sidebar_offset + offset).copied()
+    app.sidebar_hits
+        .iter()
+        .find(|(top, height, _)| (*top..top + height).contains(&row))
+        .map(|(_, _, index)| *index)
 }
 
 #[cfg(test)]

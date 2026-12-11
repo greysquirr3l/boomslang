@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::api::channels::{Channel, ChannelRef, Team};
 use crate::api::graph::{GraphClient, Page};
 use crate::error::Result;
 
@@ -25,6 +26,10 @@ pub struct Chat {
     /// What the signed-in person has seen of the chat.
     #[serde(default)]
     pub viewpoint: Option<Viewpoint>,
+    /// Set when this entry is a team's channel rather than a chat. Graph
+    /// never sends it; boomslang fills it in, and the cache keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelRef>,
 }
 
 /// The caller's own view of a chat.
@@ -93,6 +98,15 @@ pub struct ChatMessage {
     /// What a system event message is about (call ended, member added...).
     #[serde(default)]
     pub event_detail: Option<serde_json::Value>,
+    /// A channel post's subject line, when it was given one.
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// In a channel, the post this one replies to.
+    #[serde(default)]
+    pub reply_to_id: Option<String>,
+    /// In a channel, the replies to this post, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<Self>,
 }
 
 /// A file, card or quoted reply carried by a message.
@@ -532,6 +546,28 @@ impl Chat {
         seen.is_some_and(|seen| activity > seen)
     }
 
+    /// The entry for a team's channel, which the chat list shows beside
+    /// the chats.
+    pub fn from_channel(team: &Team, channel: &Channel) -> Self {
+        Self {
+            id: channel.id.clone(),
+            topic: Some(channel.display_name.clone().unwrap_or_else(|| "channel".to_string())),
+            conversation_type: Some("channel".into()),
+            channel: Some(ChannelRef {
+                team_id: team.id.clone(),
+                team_name: team.display_name.clone().unwrap_or_else(|| "team".to_string()),
+                channel_id: channel.id.clone(),
+                membership_type: channel.membership_type.clone(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// Whether this entry is a team's channel.
+    pub const fn is_channel(&self) -> bool {
+        self.channel.is_some()
+    }
+
     /// Whether the signed-in person has hidden the chat.
     pub fn is_hidden(&self) -> bool {
         self.viewpoint.as_ref().is_some_and(|v| v.is_hidden)
@@ -545,7 +581,7 @@ impl Chat {
     /// Whether a person can leave the chat. A one-on-one chat has no way
     /// out; it can only be hidden.
     pub fn can_leave(&self) -> bool {
-        self.conversation_type.as_deref() != Some("oneOnOne")
+        !self.is_channel() && self.conversation_type.as_deref() != Some("oneOnOne")
     }
 
     /// The other person in a one-on-one chat.

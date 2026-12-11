@@ -260,6 +260,17 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 /// What kind of chat it is, or who is in it, for the pane's title.
 fn chat_detail(app: &App, chat: &Chat) -> Line<'static> {
     let theme = app.theme;
+    if let Some(channel) = &chat.channel {
+        let private = match channel.membership_type.as_deref() {
+            Some("private") => " · private",
+            Some("shared") => " · shared",
+            _ => "",
+        };
+        return Line::from(Span::styled(
+            format!(" # {}{private} ", channel.team_name),
+            Style::default().fg(theme.info),
+        ));
+    }
     match chat.conversation_type.as_deref() {
         Some("oneOnOne") => app.chat_presence(chat).map_or_else(
             || Line::from(Span::styled(" direct ", Style::default().fg(theme.faint))),
@@ -302,6 +313,27 @@ fn scroll_hint(app: &App) -> Option<Line<'static>> {
         (format!(" ↓ {} more · End ", app.scroll), Style::default().fg(theme.warn))
     };
     Some(Line::from(Span::styled(label, style)))
+}
+
+/// Scroll so the picked thread's first row is on screen: at the top when
+/// it was above, at the bottom when it was below. `scroll` counts rows up
+/// from the newest.
+fn reveal_thread(app: &mut App, threads: &[(usize, String)], total: usize, height: usize) {
+    let Some(row) = app
+        .selected_thread
+        .as_ref()
+        .and_then(|id| threads.iter().find(|(_, t)| t == id))
+        .map(|(row, _)| *row)
+    else {
+        return;
+    };
+    let end = total.saturating_sub(app.scroll);
+    let start = end.saturating_sub(height);
+    if row < start {
+        app.scroll = total.saturating_sub(row + height);
+    } else if row >= end {
+        app.scroll = total.saturating_sub(row + 1);
+    }
 }
 
 /// Draw the conversation. Returns the pane's inner area.
@@ -360,6 +392,8 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
         outbox,
         glow: &glow,
         t,
+        threads: chat.as_ref().is_some_and(Chat::is_channel),
+        selected_thread: app.selected_thread.as_deref(),
     };
     let rendered = messages::render(&view);
 
@@ -368,6 +402,9 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let height = usize::from(inner.height);
     app.page_rows = height;
     app.max_scroll = total.saturating_sub(height);
+    if std::mem::take(&mut app.reveal_thread) {
+        reveal_thread(app, &rendered.threads, total, height);
+    }
     app.scroll = app.scroll.min(app.max_scroll);
     let end = total.saturating_sub(app.scroll);
     let start = end.saturating_sub(height);
@@ -411,15 +448,34 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     inner
 }
 
+/// What the compose box will do with what is written in it.
+fn compose_title(app: &App) -> String {
+    let Some(chat) = app.selected_chat() else {
+        return " ✎ Message ".to_string();
+    };
+    let name = truncate(&app.label(chat), 40);
+    if !chat.is_channel() {
+        return format!(" ✎ Message {name} ");
+    }
+    let Some(root) = app.selected_thread.as_deref() else {
+        return format!(" ✎ New post in #{name} ");
+    };
+    let about = app
+        .selected_history()
+        .and_then(|h| h.messages.iter().find(|m| m.id == root))
+        .map_or_else(String::new, |m| {
+            let subject = m.subject.clone().filter(|s| !s.trim().is_empty());
+            subject.unwrap_or_else(|| m.text().replace('\n', " "))
+        });
+    format!(" ↳ Reply in #{name}: {} ", truncate(&about, 40))
+}
+
 fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
     let t = app.t();
     let focused = app.focus == Focus::Compose;
     let target = app.selected_chat().map(|c| app.label(c));
-    let title = target.as_ref().map_or_else(
-        || " ✎ Message ".to_string(),
-        |name| format!(" ✎ Message {} ", truncate(name, 40)),
-    );
+    let title = compose_title(app);
     let mut block = pane(&theme, &title, focused, t, app.motion);
     if focused {
         block = block.title_bottom(
@@ -496,8 +552,17 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     };
     let mut spans = paint::mode_pill(mode, pill_bg, theme.bg);
 
+    let in_channel = app.selected_chat().is_some_and(Chat::is_channel);
     let hints: &[(&str, &str)] = if app.filter_editing {
         &[("type", "search"), ("⏎", "done"), ("Esc", "clear")]
+    } else if in_channel && app.focus == Focus::Messages {
+        &[
+            ("[ ]", "pick thread"),
+            ("⏎", if app.selected_thread.is_some() { "reply" } else { "new post" }),
+            ("Esc", "new post"),
+            ("PgUp", "older"),
+            ("?", "help"),
+        ]
     } else {
         match app.focus {
             Focus::Chats => &[
@@ -613,6 +678,15 @@ fn help_groups() -> Vec<ShortcutsGroup> {
                 ("↑↓  j k", "line"),
                 ("Home End", "oldest / newest"),
                 ("o", "open the newest link"),
+            ],
+        ),
+        group(
+            "channels",
+            "Channels",
+            &[
+                ("[ ]", "pick an older / newer thread"),
+                ("⏎  i", "reply in it, or a new post"),
+                ("Esc", "unpick: write a new post"),
             ],
         ),
         group(
@@ -856,6 +930,17 @@ mod tests {
         let text = screen(&mut a, 120, 40);
         assert!(text.contains("keys"), "{text}");
         assert!(text.contains("next unread"), "{text}");
+    }
+
+    #[test]
+    fn channels_sit_under_their_team_heading() {
+        let mut a = crate::tui::demo::workspace();
+        a.motion = Motion::Off;
+        a.focus = Focus::Chats;
+        let text = screen(&mut a, 120, 60);
+        assert!(text.contains("CHATS"), "{text}");
+        assert!(text.contains("PLATFORM ENGINEERING"), "{text}");
+        assert!(text.contains("General"), "{text}");
     }
 
     #[test]

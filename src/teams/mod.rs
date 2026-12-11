@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::api::calls::{Call, Calls};
+use crate::api::channels::{ChannelRef, Channels};
 use crate::api::chats::{Chat, ChatMessage, Chats, MessagePage, Profile, UserIdentity};
 use crate::api::graph::GraphClient;
 use crate::api::presence::{Presence, UserPresence};
@@ -282,6 +283,88 @@ impl TeamsClient {
     pub async fn send_message(&self, chat_id: &str, content: &str) -> Result<ChatMessage> {
         Chats::new(&self.graph, self.config.ui.page_size)
             .send(chat_id, content)
+            .await
+    }
+
+    /// Every channel of every team the signed-in person is in, as list
+    /// entries, in team order then channel order.
+    ///
+    /// A team whose channels cannot be listed is left out rather than
+    /// failing the rest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses the list of teams — a 403 when the
+    /// session lacks `Team.ReadBasic.All`, or when it lacks
+    /// `Channel.ReadBasic.All` for every team.
+    pub async fn channels(&self) -> Result<Vec<Chat>> {
+        let api = Channels::new(&self.graph, self.config.ui.page_size);
+        let mut teams = api.joined_teams().await?;
+        teams.retain(|t| t.is_archived != Some(true));
+        teams.sort_by_key(|t| t.display_name.clone().unwrap_or_default().to_lowercase());
+        let mut entries = Vec::new();
+        let mut refused = None;
+        for team in &teams {
+            match api.list(&team.id).await {
+                Ok(mut channels) => {
+                    channels.retain(|c| c.is_archived != Some(true));
+                    // "General" first, the way Teams lists them.
+                    channels.sort_by_key(|c| {
+                        let name = c.display_name.clone().unwrap_or_default().to_lowercase();
+                        (name != "general", name)
+                    });
+                    entries.extend(channels.iter().map(|c| Chat::from_channel(team, c)));
+                }
+                Err(err) => refused = Some(err),
+            }
+        }
+        match refused {
+            Some(err) if entries.is_empty() && !teams.is_empty() => Err(err),
+            _ => Ok(entries),
+        }
+    }
+
+    /// The newest page of a channel's threads, with their replies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 403 when the session lacks
+    /// `ChannelMessage.Read.All`.
+    pub async fn channel_threads(&self, channel: &ChannelRef) -> Result<MessagePage> {
+        Channels::new(&self.graph, self.config.ui.page_size)
+            .threads(channel)
+            .await
+    }
+
+    /// The page of a channel's threads a previous page linked to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses or the link has expired.
+    pub async fn older_threads(&self, link: &str) -> Result<MessagePage> {
+        Channels::new(&self.graph, self.config.ui.page_size)
+            .page(link)
+            .await
+    }
+
+    /// Starts a thread in a channel, or with `reply_to` replies in one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 403 when the session lacks
+    /// `ChannelMessage.Send`.
+    pub async fn post_to_channel(
+        &self,
+        channel: &ChannelRef,
+        reply_to: Option<&str>,
+        content: &str,
+    ) -> Result<ChatMessage> {
+        Channels::new(&self.graph, self.config.ui.page_size)
+            .post(channel, reply_to, content)
             .await
     }
 

@@ -49,6 +49,11 @@ pub struct View<'a> {
     /// How brightly each just-arrived message glows.
     pub glow: &'a HashMap<String, f32>,
     pub t: f32,
+    /// Draw the history as a channel's threads: each post with its
+    /// replies beneath it.
+    pub threads: bool,
+    /// The thread picked in a channel, by its root post.
+    pub selected_thread: Option<&'a str>,
 }
 
 /// The pane's rows and the links on them.
@@ -57,6 +62,8 @@ pub struct Rendered {
     pub lines: Vec<Line<'static>>,
     /// Each link and the row it is on.
     pub links: Vec<(usize, String)>,
+    /// In a channel, the row each thread starts on, by its root post.
+    pub threads: Vec<(usize, String)>,
 }
 
 impl Rendered {
@@ -165,6 +172,13 @@ fn message_rows(message: &ChatMessage, view: &View<'_>, width: usize, bg: Color)
     }
 
     let mut rows = quote_rows(message, theme, width, bg);
+    if let Some(subject) = message.subject.as_deref().filter(|s| !s.trim().is_empty()) {
+        rows.push(Row::plain(
+            truncate(subject, width),
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            bg,
+        ));
+    }
 
     let content = message
         .body
@@ -315,8 +329,16 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 }
 
 /// The header over a bubble: avatar, name and time on the left for other
-/// people; time and "you" on the right for you.
-fn group_header(first: &ChatMessage, group: &[&ChatMessage], view: &View<'_>, mine: bool, color: Color) -> Vec<Span<'static>> {
+/// people; time and "you" on the right for you. `indent` moves it in with
+/// the bubble under it, as for a reply in a thread, which also keeps
+/// yours on the left.
+fn group_header(
+    first: &ChatMessage,
+    group: &[&ChatMessage],
+    view: &View<'_>,
+    (mine, indent): (bool, usize),
+    color: Color,
+) -> Vec<Span<'static>> {
     let theme = view.theme;
     let when = first
         .created_at
@@ -324,7 +346,7 @@ fn group_header(first: &ChatMessage, group: &[&ChatMessage], view: &View<'_>, mi
     let badges = header_badges(group, view);
     let name_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     let time_style = Style::default().fg(theme.faint);
-    if mine {
+    if mine && indent == 0 {
         let mut spans = badges;
         spans.push(Span::styled(format!("  {when}  "), time_style));
         spans.push(Span::styled("you", name_style));
@@ -336,11 +358,12 @@ fn group_header(first: &ChatMessage, group: &[&ChatMessage], view: &View<'_>, mi
         spans.insert(0, Span::raw(" ".repeat(pad)));
         spans
     } else {
-        let name = first.author();
+        let author = first.author();
+        let name = if mine { "you".to_string() } else { author.clone() };
         let when = format!("  {when}");
-        let room = view.width.saturating_sub(GUTTER + when.width());
-        let mut spans = vec![Span::raw(" ")];
-        spans.extend(paint::avatar(&name, color, Color::Reset));
+        let room = view.width.saturating_sub(GUTTER + indent + when.width());
+        let mut spans = vec![Span::raw(" ".repeat(1 + indent))];
+        spans.extend(paint::avatar(&author, color, Color::Reset));
         spans.push(Span::raw(" "));
         spans.push(Span::styled(truncate(&name, room), name_style));
         spans.push(Span::styled(when, time_style));
@@ -355,7 +378,7 @@ fn group_header(first: &ChatMessage, group: &[&ChatMessage], view: &View<'_>, mi
 }
 
 /// Draw one bubble's worth of messages from one person.
-fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>) {
+fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>, indent: usize) {
     let Some(first) = group.first() else {
         return;
     };
@@ -366,7 +389,13 @@ fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>) {
         .map_or_else(|| first.author(), str::to_string);
     let color = if mine { theme.own } else { theme.person(&key) };
     let fill = theme.tint(color, if mine { 0.22 } else { 0.13 });
-    let (side, inset) = if mine { (Side::Right, 0) } else { (Side::Left, GUTTER) };
+    // Replies stay under their post on the left, yours included; colour
+    // still tells them apart.
+    let (side, inset) = if mine && indent == 0 {
+        (Side::Right, 0)
+    } else {
+        (Side::Left, GUTTER + indent)
+    };
     let width = Bubble::content_width(view.width, inset);
 
     let mut rows: Vec<Row> = Vec::new();
@@ -382,7 +411,7 @@ fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>) {
         rows.extend(message_rows(message, view, width, bg));
     }
 
-    out.push(group_header(first, group, view, mine, color));
+    out.push(group_header(first, group, view, (mine, indent), color));
     let cozy = view.density == Density::Cozy;
     let first_row = out.lines.len() + usize::from(cozy);
     for (i, row) in rows.iter().enumerate() {
@@ -551,6 +580,66 @@ fn gather<'m>(messages: &'m [ChatMessage], start: usize, view: &View<'_>, divide
     group
 }
 
+/// How far replies sit in from their post.
+const REPLY_INDENT: usize = 4;
+
+/// How many of a thread's latest replies show while it is not picked.
+const REPLIES_SHOWN: usize = 2;
+
+/// A channel: each post on its own, its replies indented beneath it. The
+/// picked thread shows every reply; the others show their latest few.
+fn draw_threads(out: &mut Rendered, history: &History, view: &View<'_>) {
+    let theme = view.theme;
+    let mut last_day: Option<NaiveDate> = None;
+    for root in &history.messages {
+        if let Some(day) = root.created_at.map(|t| t.with_timezone(&Local).date_naive())
+            && last_day != Some(day)
+        {
+            out.blank();
+            out.push(day_rule(day, view));
+            last_day = Some(day);
+        }
+        if root.is_event() {
+            let text = root.event_text().unwrap_or_else(|| root.text());
+            if !text.trim().is_empty() {
+                out.blank();
+                out.push(centered_pill(&text, view, theme.muted, theme.raised));
+            }
+            continue;
+        }
+
+        out.blank();
+        out.threads.push((out.lines.len(), root.id.clone()));
+        let picked = view.selected_thread == Some(root.id.as_str());
+        if picked {
+            let label = " ▸ replying here · [ ] move · Esc new post ";
+            let rule = view.width.saturating_sub(label.width());
+            out.push(vec![
+                Span::styled(label, Style::default().fg(theme.bg).bg(theme.accent).add_modifier(Modifier::BOLD)),
+                Span::styled("─".repeat(rule), Style::default().fg(theme.accent)),
+            ]);
+        }
+        draw_group(out, &[root], view, 0);
+
+        let count = root.replies.len();
+        let shown = if picked { count } else { count.min(REPLIES_SHOWN) };
+        if count > shown {
+            let more = count - shown;
+            let noun = if more == 1 { "reply" } else { "replies" };
+            out.push(vec![
+                Span::raw(" ".repeat(GUTTER + REPLY_INDENT)),
+                Span::styled(
+                    format!("↳ {more} earlier {noun}"),
+                    Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC),
+                ),
+            ]);
+        }
+        for reply in root.replies.iter().skip(count - shown) {
+            draw_group(out, &[reply], view, REPLY_INDENT);
+        }
+    }
+}
+
 /// The whole pane, top to bottom.
 pub fn render(view: &View<'_>) -> Rendered {
     let mut out = Rendered::default();
@@ -569,6 +658,14 @@ pub fn render(view: &View<'_>) -> Rendered {
     };
 
     top_line(&mut out, history, view);
+    if view.threads {
+        draw_threads(&mut out, history, view);
+        for (text, waited) in &view.outbox {
+            out.blank();
+            draw_pending(&mut out, text, *waited, view);
+        }
+        return out;
+    }
 
     let mut last_day: Option<NaiveDate> = None;
     let mut divider_drawn = false;
@@ -607,7 +704,7 @@ pub fn render(view: &View<'_>) -> Rendered {
 
         let group = gather(messages, i, view, divider_drawn);
         out.blank();
-        draw_group(&mut out, &group, view);
+        draw_group(&mut out, &group, view, 0);
         i += group.len().max(1);
     }
 
@@ -661,6 +758,8 @@ mod tests {
             outbox: Vec::new(),
             glow,
             t: 0.0,
+            threads: false,
+            selected_thread: None,
         }
     }
 
@@ -673,6 +772,40 @@ mod tests {
             messages,
             older: Older::Done,
         }
+    }
+
+    fn thread() -> History {
+        let mut root = message("root", "Ada", 1, "<p>release notes?</p>");
+        root.subject = Some("Release 2.4".into());
+        root.replies = (2..6)
+            .map(|minute| {
+                let mut reply = message(&format!("r{minute}"), "Grace", minute, &format!("<p>reply {minute}</p>"));
+                reply.reply_to_id = Some("root".into());
+                reply
+            })
+            .collect();
+        history(vec![root])
+    }
+
+    #[test]
+    fn a_thread_shows_its_latest_replies_until_picked() {
+        let held = thread();
+        let glow = HashMap::new();
+        let mut v = view(&held, &glow, 60);
+        v.threads = true;
+        let shut = render(&v);
+        let lines = text(&shut).join("\n");
+        assert!(lines.contains("Release 2.4"), "{lines}");
+        assert!(lines.contains("2 earlier replies"), "{lines}");
+        assert!(!lines.contains("reply 2"), "{lines}");
+        assert!(lines.contains("reply 5"), "{lines}");
+        assert_eq!(shut.threads.first().map(|(_, id)| id.as_str()), Some("root"));
+
+        v.selected_thread = Some("root");
+        let open = text(&render(&v)).join("\n");
+        assert!(open.contains("replying here"), "{open}");
+        assert!(open.contains("reply 2"), "{open}");
+        assert!(!open.contains("earlier"), "{open}");
     }
 
     #[test]

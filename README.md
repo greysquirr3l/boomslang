@@ -17,6 +17,8 @@ application, then gives you a chat list, the messages in each chat, presence,
 and call signalling — in the terminal.
 
 - **Chat** — list chats, read messages, send messages, via Microsoft Graph.
+- **Channels** — your teams' channels beside your chats: read the threads,
+  start one, reply in one.
 - **Presence** — who is in the chat and what they are doing.
 - **Calls** — create, answer, mute, unmute and hang up a call.
 
@@ -26,6 +28,7 @@ and call signalling — in the terminal.
 | --- | --- |
 | ![splash](docs/screenshots/splash.svg) | ![synthwave](docs/screenshots/synthwave.svg) |
 | ![aurora help](docs/screenshots/help.svg) | ![daylight](docs/screenshots/daylight.svg) |
+| ![a channel, replying in a thread](docs/screenshots/channels.svg) | |
 
 - **Bubbles.** Other people's messages sit on the left under a round
   avatar, yours on the right. A run of messages from one person shares one
@@ -68,6 +71,14 @@ and call signalling — in the terminal.
   back when someone writes in it, and a search with `f` still finds it, where
   `x` shows it again. `X` (or `/leave`) leaves a group chat, after asking.
   Leaving needs a permission the default sign-in leaves out — see
+  [Optional permissions](#optional-permissions).
+- **Channels.** Each team you're in gets a heading under your chats, with
+  its channels beneath it (General first). A channel reads as threads: each
+  post with its latest replies indented under it. `[` and `]` pick a
+  thread, which then shows every reply, and what you write goes in as a
+  reply to it; `Esc` lets go, and what you write starts a new thread.
+  Search finds channels by name or team. Reading a channel needs a
+  permission that takes an administrator's consent — see
   [Optional permissions](#optional-permissions).
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
   focus panes. Narrow terminals show one pane at a time.
@@ -125,6 +136,9 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | `User.Read` | who am I |
    | `Chat.ReadWrite` | read chats and their messages; hide chats |
    | `ChatMessage.Send` | send messages |
+   | `Team.ReadBasic.All` | the teams you're in |
+   | `Channel.ReadBasic.All` | their channels |
+   | `ChannelMessage.Send` | post and reply in channels |
    | `Presence.Read.All` | presence |
 
    None of these needs an administrator: anyone can consent to them for
@@ -135,9 +149,13 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | Permission | Unlocks | Admin consent |
    | --- | --- | --- |
    | `ChatMember.ReadWrite` | leaving group chats (`X`) | yes |
+   | `ChannelMessage.Read.All` | reading channel threads | yes |
 
-   To use it, add it here and to `scopes` in the config, then run
-   `boomslang login` again. Without it, `X` says what is missing.
+   To use one, add it here and to `scopes` in the config, then run
+   `boomslang login` again; an administrator can grant the consent on the
+   sign-in screen ("Consent on behalf of your organization") or under
+   **API permissions → Grant admin consent**. Without it, the feature says
+   which permission is missing.
 
    You can also leave this step out entirely. A permission that is not
    pre-registered is asked for on the consent screen the first time
@@ -160,7 +178,7 @@ The config lives at `~/.config/boomslang/config.toml`:
 [auth]
 client_id = "00000000-0000-0000-0000-000000000000"   # your app registration
 tenant = "common"                                    # or a tenant id
-scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "ChatMessage.Send", "Presence.Read.All"]
+scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "ChatMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send", "Presence.Read.All"]
 client_secret = "…only for the call paths…"          # optional
 
 [graph]

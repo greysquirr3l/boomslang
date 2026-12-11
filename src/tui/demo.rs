@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Duration as Span, Utc};
 
+use crate::api::channels::{Channel, Team};
 use crate::api::chats::{
     Attachment, Chat, ChatMember, ChatMessage, IdentitySet, Mention, MessageBody, MessagePage,
     Reaction, User, Viewpoint,
@@ -128,6 +129,7 @@ fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
         last_message: last,
         last_updated: Some(ago(3)),
         viewpoint: Some(Viewpoint { last_read: Some(ago(20)), is_hidden: false }),
+        channel: None,
     };
     let one = |id: &str, (uid, name): (&str, &str), minutes: i64, text: &str, read: i64| Chat {
         id: id.into(),
@@ -137,6 +139,7 @@ fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
         last_message: Some(message(&format!("{id}-last"), (uid, name), ago(minutes), text)),
         last_updated: Some(ago(minutes)),
         viewpoint: Some(Viewpoint { last_read: Some(ago(read)), is_hidden: false }),
+        channel: None,
     };
     let group = |id: &str, topic: &str, kind: &str, minutes: i64, from: (&str, &str), text: &str| Chat {
         id: id.into(),
@@ -146,6 +149,7 @@ fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
         last_message: Some(message(&format!("{id}-last"), from, ago(minutes), text)),
         last_updated: Some(ago(minutes)),
         viewpoint: Some(Viewpoint { last_read: Some(ago(minutes - 1)), is_hidden: false }),
+        channel: None,
     };
 
     vec![
@@ -161,8 +165,63 @@ fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
     ]
 }
 
-/// A made-up workspace: four people, nine chats, and a conversation that
-/// shows off every kind of message the client draws.
+/// The demo team's channels, General first.
+fn channels() -> Vec<Chat> {
+    let team = Team {
+        id: "t-platform".into(),
+        display_name: Some("Platform Engineering".into()),
+        ..Team::default()
+    };
+    [
+        ("ch-general", "General", "standard"),
+        ("ch-releases", "Releases", "standard"),
+        ("ch-incidents", "Incidents", "private"),
+    ]
+    .iter()
+    .map(|(id, name, kind)| {
+        Chat::from_channel(
+            &team,
+            &Channel {
+                id: (*id).into(),
+                display_name: Some((*name).into()),
+                membership_type: Some((*kind).into()),
+                ..Channel::default()
+            },
+        )
+    })
+    .collect()
+}
+
+/// The General channel's threads, newest post first, as Graph sends a
+/// page.
+fn general(now: DateTime<Utc>) -> Vec<ChatMessage> {
+    let ago = |minutes: i64| now - Span::minutes(minutes);
+    let reply = |id: &str, who: (&str, &str), minutes: i64, html: &str, root: &str| {
+        let mut m = message(id, who, ago(minutes), html);
+        m.reply_to_id = Some(root.into());
+        m
+    };
+    let mut launch = message("g1", GRACE, ago(300), "<p>2.4 is out to the canary ring. Shout here if anything looks off.</p>");
+    launch.subject = Some("Release 2.4".into());
+    launch.replies = vec![
+        reply("g1-1", ADA, 280, "<p>Dashboards look clean from here.</p>", "g1"),
+        reply("g1-2", LINUS, 250, "<p>p99 latency is down 12% 🎉</p>", "g1"),
+        reply("g1-3", SAM, 230, "<p>Promoting to the next ring after lunch.</p>", "g1"),
+        reply("g1-4", GRACE, 60, "<p>All rings green. Closing this out.</p>", "g1"),
+    ];
+    let mut offsite = message("g2", LINUS, ago(90), "<p>Who's in for the offsite on the 18th? Reply here so I can book the room.</p>");
+    offsite.subject = Some("Offsite".into());
+    offsite.replies = vec![
+        reply("g2-1", ADA, 85, "<p>In!</p>", "g2"),
+        reply("g2-2", GRACE, 70, "<p>Count me in.</p>", "g2"),
+    ];
+    let question = message("g3", ADA, ago(15), "<p>Is anyone else seeing slow CI on the monorepo today?</p>");
+    vec![question, offsite, launch]
+}
+
+/// A made-up workspace: four people, nine chats, a team with three
+/// channels, and a conversation that shows off every kind of message the
+/// client draws.
 pub fn workspace() -> App {
     let now = Utc::now();
     let messages = conversation(now);
@@ -180,11 +239,19 @@ pub fn workspace() -> App {
             older: Some("more".into()),
         },
     );
+    cache.merge_latest(
+        "ch-general",
+        MessagePage {
+            messages: general(now),
+            older: None,
+        },
+    );
     let mut app = App::new(cache);
     app.me = Some(ME.into());
     app.me_name = Some(SAM.1.into());
     app.live = true;
     app.set_chats(chats);
+    app.set_channel_list(channels());
     app.selected = 0;
     app.focus = Focus::Messages;
     app.last_sync = Some(Instant::now());
@@ -270,9 +337,37 @@ mod tests {
     #[test]
     fn the_workspace_has_a_conversation_to_show() {
         let app = workspace();
-        assert_eq!(app.chats().len(), 9);
+        assert_eq!(app.chats().iter().filter(|c| !c.is_channel()).count(), 9);
+        assert_eq!(app.chats().iter().filter(|c| c.is_channel()).count(), 3);
         assert!(app.selected_history().is_some_and(|h| h.messages.len() > 5));
         assert_eq!(app.unread_chats(), 1);
+    }
+
+    #[test]
+    fn the_general_channel_has_threads_in_posting_order() {
+        let app = workspace();
+        let roots: Vec<&str> = app
+            .cache
+            .history("ch-general")
+            .map_or_else(Vec::new, |h| h.messages.iter().map(|m| m.id.as_str()).collect());
+        assert_eq!(roots, ["g1", "g2", "g3"]);
+    }
+
+    #[test]
+    fn channels_follow_the_chats_under_their_team() {
+        let app = workspace();
+        let visible = app.visible_chats();
+        let sections: Vec<String> = visible
+            .iter()
+            .filter_map(|i| app.chats().get(*i).map(|c| app.section(c)))
+            .collect();
+        assert_eq!(sections.first().map(String::as_str), Some("Chats"));
+        assert_eq!(sections.last().map(String::as_str), Some("Platform Engineering"));
+        // A chat poll keeps the channels.
+        let mut app = app;
+        let chats: Vec<_> = app.chats().iter().filter(|c| !c.is_channel()).cloned().collect();
+        app.set_chat_list(chats);
+        assert_eq!(app.chats().iter().filter(|c| c.is_channel()).count(), 3);
     }
 
     #[test]

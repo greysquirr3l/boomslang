@@ -5,15 +5,19 @@ use serde::{Deserialize, Serialize};
 use crate::auth::types::Redacted;
 use crate::error::{Error, Result};
 
-/// Scopes requested on first sign-in. Least-privileged set for the
-/// Graph surface boomslang uses: read and hide chats, send chat messages,
-/// read presence, read the signed-in user.
+/// Scopes requested on first sign-in: the least-privileged set for the
+/// Graph surface boomslang uses.
+///
+/// They cover reading and hiding chats, sending chat messages, listing
+/// your teams and their channels, posting in channels, reading presence
+/// and reading the signed-in user.
 ///
 /// `Chat.ReadWrite` replaces `Chat.Read` rather than joining it: hiding a
 /// chat needs it, and it covers reading. Every scope here can be granted
 /// by the user alone. Anything that needs an administrator's consent —
-/// `ChatMember.ReadWrite`, which leaving a chat takes — stays out, so a
-/// first sign-in never stops at "needs admin approval".
+/// `ChatMember.ReadWrite`, which leaving a chat takes, and
+/// `ChannelMessage.Read.All`, which reading a channel takes — stays out,
+/// so a first sign-in never stops at "needs admin approval".
 pub const DEFAULT_SCOPES: &[&str] = &[
     "offline_access",
     "openid",
@@ -21,6 +25,9 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "User.Read",
     "Chat.ReadWrite",
     "ChatMessage.Send",
+    "Team.ReadBasic.All",
+    "Channel.ReadBasic.All",
+    "ChannelMessage.Send",
     "Presence.Read.All",
 ];
 
@@ -479,6 +486,7 @@ mod tests {
         // Nothing that takes an administrator's consent: a first sign-in
         // must work for anyone.
         assert!(!DEFAULT_SCOPES.contains(&"ChatMember.ReadWrite"));
+        assert!(!DEFAULT_SCOPES.contains(&"ChannelMessage.Read.All"));
     }
 
     #[test]

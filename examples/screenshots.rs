@@ -191,5 +191,22 @@ fn main() -> std::io::Result<()> {
     let path = dir.join("help.svg");
     std::fs::write(&path, svg(&buf, &app.theme))?;
     println!("wrote {}", path.display());
+
+    // A channel: the team's channels under the chats, a thread picked and
+    // a reply on its way into it.
+    let mut app = demo();
+    if let Some(general) = app.chats().iter().position(|c| c.id == "ch-general") {
+        app.select(general);
+    }
+    // A single frame would catch the chat-switch transition at its start,
+    // with the pane still blank; show where it lands instead.
+    app.cues.clear();
+    app.selected_thread = Some("g2".into());
+    app.reveal_thread = true;
+    app.compose.set("Me too — I'll bring the projector");
+    let buf = render(&mut app);
+    let path = dir.join("channels.svg");
+    std::fs::write(&path, svg(&buf, &app.theme))?;
+    println!("wrote {}", path.display());
     Ok(())
 }

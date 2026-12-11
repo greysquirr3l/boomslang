@@ -27,6 +27,7 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 
 use boomslang::api::calls::Call;
+use boomslang::api::channels::ChannelRef;
 use boomslang::api::chats::{Chat, ChatMessage, MessagePage, Profile, UserIdentity};
 use boomslang::api::presence::UserPresence;
 use boomslang::auth::authorization_code::open_in_browser;
@@ -131,6 +132,8 @@ enum AppEvent {
     SendFailed(u64, String),
     Presence(Vec<UserPresence>),
     Call(Call),
+    /// Every channel of the signed-in person's teams, as list entries.
+    Channels(Vec<Chat>),
     /// Hiding (`true`) or showing a chat did not take; undo it here.
     HideFailed(String, bool, String),
     /// The signed-in person is no longer in this chat.
@@ -484,8 +487,11 @@ async fn run_tui(config: Config) -> Result<()> {
         cache_path,
         pins_path,
     };
-    spawn_me(client, ctx.tx.clone());
+    spawn_me(client.clone(), ctx.tx.clone());
     ctx.refresh();
+    // Channels change rarely: fetched at the start and on `r`, not on
+    // every poll.
+    spawn_channels(client, ctx.tx.clone());
     event_loop(app, &ctx, rx, poll).await
 }
 
@@ -887,6 +893,7 @@ fn handle_global_key(app: &mut App, key: KeyEvent) -> ControlFlow<Option<Action>
 /// Keys in the chat list and the message pane.
 fn handle_pane_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     let in_chats = app.focus == Focus::Chats;
+    let in_channel = app.selected_chat().is_some_and(Chat::is_channel);
     match key.code {
         KeyCode::Char('q') => Some(Action::Quit),
         KeyCode::Char('?') => {
@@ -915,6 +922,19 @@ fn handle_pane_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('o') => Some(Action::OpenLink),
         KeyCode::Char('i') | KeyCode::Enter => {
             app.focus = Focus::Compose;
+            None
+        }
+        KeyCode::Char('[') if in_channel => {
+            app.select_thread(-1);
+            None
+        }
+        KeyCode::Char(']') if in_channel => {
+            app.select_thread(1);
+            None
+        }
+        KeyCode::Esc if in_channel && !in_chats && app.selected_thread.is_some() => {
+            // Stop replying: what is written next starts a new thread.
+            app.selected_thread = None;
             None
         }
         KeyCode::Esc => {
@@ -1132,6 +1152,9 @@ fn refresh(app: &mut App, ctx: &Ctx) {
     app.busy = true;
     app.status = "refreshing".to_string();
     ctx.refresh();
+    if let Some(client) = &ctx.client {
+        spawn_channels(client.clone(), ctx.tx.clone());
+    }
     if let Some(chat_id) = app.selected_chat_id() {
         request_latest(app, ctx, chat_id);
     }
@@ -1143,16 +1166,24 @@ fn send(app: &mut App, ctx: &Ctx, text: String) {
         return;
     };
     let id = app.enqueue(chat_id.clone(), text.clone());
-    if let Some(client) = &ctx.client {
-        spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, text);
-    } else {
-        // The demo "sends" after a believable pause.
-        let tx = ctx.tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(650)).await;
-            let message = boomslang::tui::demo::sent(&text, id);
-            drop(tx.send(AppEvent::Sent(id, chat_id, Box::new(message))));
-        });
+    let channel = channel_of(app, &chat_id);
+    // In a channel, a picked thread gets the reply; otherwise a new post.
+    let reply_to = channel.as_ref().and_then(|_| app.selected_thread.clone());
+    match (&ctx.client, channel) {
+        (Some(client), Some(channel)) => {
+            spawn_post(client.clone(), ctx.tx.clone(), id, channel, reply_to, text);
+        }
+        (Some(client), None) => spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, text),
+        (None, _) => {
+            // The demo "sends" after a believable pause.
+            let tx = ctx.tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                let mut message = boomslang::tui::demo::sent(&text, id);
+                message.reply_to_id = reply_to;
+                drop(tx.send(AppEvent::Sent(id, chat_id, Box::new(message))));
+            });
+        }
     }
 }
 
@@ -1222,6 +1253,10 @@ fn toggle_hidden(app: &mut App, ctx: &Ctx) {
         app.fail("select a chat first");
         return;
     };
+    if chat.is_channel() {
+        app.toast(ToastKind::Info, "Channels can't be hidden", "p pins the ones you use");
+        return;
+    }
     let Some(me) = app.me.clone() else {
         app.fail("still finding out who you are; try again in a moment");
         return;
@@ -1253,6 +1288,10 @@ fn ask_leave(app: &mut App) {
         app.fail("select a chat first");
         return;
     };
+    if chat.is_channel() {
+        app.toast(ToastKind::Info, "Leaving channels isn't supported yet", "");
+        return;
+    }
     if !chat.can_leave() {
         app.toast(
             ToastKind::Info,
@@ -1312,9 +1351,18 @@ fn request_latest(app: &mut App, ctx: &Ctx, chat_id: String) {
     let Some(client) = &ctx.client else {
         return;
     };
+    let channel = channel_of(app, &chat_id);
     if app.loading.insert(chat_id.clone()) {
-        spawn_messages(client.clone(), ctx.tx.clone(), chat_id);
+        spawn_messages(client.clone(), ctx.tx.clone(), chat_id, channel);
     }
+}
+
+/// Where a list entry lives, when it is a channel.
+fn channel_of(app: &App, chat_id: &str) -> Option<ChannelRef> {
+    app.chats()
+        .iter()
+        .find(|c| c.id == chat_id)
+        .and_then(|c| c.channel.clone())
 }
 
 /// Fetch the page above the selected chat's oldest held message.
@@ -1329,8 +1377,9 @@ fn request_older(app: &mut App, ctx: &Ctx) {
     };
     match app.selected_history().map(|h| h.older.clone()) {
         Some(Older::More(link)) => {
+            let channel = channel_of(app, &chat_id).is_some();
             if app.loading_older.insert(chat_id.clone()) {
-                spawn_older(client.clone(), ctx.tx.clone(), chat_id, link);
+                spawn_older(client.clone(), ctx.tx.clone(), chat_id, link, channel);
             }
         }
         // Where older history lives is learnt from the newest page.
@@ -1367,8 +1416,9 @@ fn chats_arrived(app: &mut App, chats: Vec<Chat>) {
     app.error = None;
     app.live = true;
     app.last_sync = Some(Instant::now());
-    app.set_chats(chats);
-    app.status = format!("{} chats", app.chats().len());
+    app.set_chat_list(chats);
+    let count = app.chats().iter().filter(|c| !c.is_channel()).count();
+    app.status = format!("{count} chats");
     if was_live {
         announce(app, &before);
     }
@@ -1485,7 +1535,15 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.dequeue(outgoing);
             app.status = "sent".to_string();
             let id = message.id.clone();
-            app.cache.push_sent(&chat_id, *message);
+            match message.reply_to_id.clone() {
+                Some(root) => {
+                    if !app.cache.push_reply(&chat_id, &root, *message) {
+                        // The thread is not held; fetch it with the reply.
+                        app.pending_load = Some(Instant::now());
+                    }
+                }
+                None => app.cache.push_sent(&chat_id, *message),
+            }
             app.freshen([id]);
         }
         AppEvent::SendFailed(outgoing, message) => {
@@ -1509,6 +1567,12 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.busy = false;
             app.status = format!("call {} is {}", call.id, call.state());
             app.toast(ToastKind::Info, "Call", app.status.clone());
+        }
+        AppEvent::Channels(channels) => {
+            app.set_channel_list(channels);
+            if app.selected_history().is_none() && app.pending_load.is_none() {
+                app.pending_load = Some(Instant::now());
+            }
         }
         AppEvent::HideFailed(chat_id, hidden, message) => {
             app.set_hidden(&chat_id, !hidden);
@@ -1583,10 +1647,18 @@ fn spawn_messages(
     client: Arc<TeamsClient>,
     tx: mpsc::UnboundedSender<AppEvent>,
     chat_id: String,
+    channel: Option<ChannelRef>,
 ) {
     tokio::spawn(async move {
-        let event = match client.messages(&chat_id).await {
+        let fetched = match &channel {
+            Some(channel) => client.channel_threads(channel).await,
+            None => client.messages(&chat_id).await,
+        };
+        let event = match fetched {
             Ok(page) => AppEvent::Messages(chat_id, page),
+            Err(err) if channel.is_some() => {
+                AppEvent::MessagesFailed(chat_id, needs_scope(&err, "ChannelMessage.Read.All", true))
+            }
             Err(err) => AppEvent::MessagesFailed(chat_id, describe(&err)),
         };
         drop(tx.send(event));
@@ -1598,11 +1670,48 @@ fn spawn_older(
     tx: mpsc::UnboundedSender<AppEvent>,
     chat_id: String,
     link: String,
+    channel: bool,
 ) {
     tokio::spawn(async move {
-        let event = match client.older_messages(&link).await {
+        let fetched = if channel {
+            client.older_threads(&link).await
+        } else {
+            client.older_messages(&link).await
+        };
+        let event = match fetched {
             Ok(page) => AppEvent::Older(chat_id, page),
             Err(err) => AppEvent::OlderFailed(chat_id, describe(&err)),
+        };
+        drop(tx.send(event));
+    });
+}
+
+fn spawn_channels(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>) {
+    tokio::spawn(async move {
+        let event = match client.channels().await {
+            Ok(channels) => AppEvent::Channels(channels),
+            Err(err) => AppEvent::Failed(needs_scope(
+                &err,
+                "Team.ReadBasic.All and Channel.ReadBasic.All",
+                false,
+            )),
+        };
+        drop(tx.send(event));
+    });
+}
+
+fn spawn_post(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    outgoing: u64,
+    channel: ChannelRef,
+    reply_to: Option<String>,
+    text: String,
+) {
+    tokio::spawn(async move {
+        let event = match client.post_to_channel(&channel, reply_to.as_deref(), &text).await {
+            Ok(message) => AppEvent::Sent(outgoing, channel.channel_id, Box::new(message)),
+            Err(err) => AppEvent::SendFailed(outgoing, needs_scope(&err, "ChannelMessage.Send", false)),
         };
         drop(tx.send(event));
     });
@@ -1692,6 +1801,64 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// The demo workspace with its General channel open in the message
+    /// pane.
+    fn in_general() -> App {
+        let mut app = boomslang::tui::demo::workspace();
+        let general = app.chats().iter().position(|c| c.id == "ch-general").unwrap_or(0);
+        app.select(general);
+        app.focus = Focus::Messages;
+        app
+    }
+
+    #[test]
+    fn brackets_pick_threads_and_escape_lets_go() {
+        let mut app = in_general();
+        assert_eq!(app.selected_chat_id().as_deref(), Some("ch-general"));
+        handle_key(&mut app, key(KeyCode::Char('[')));
+        assert_eq!(app.selected_thread.as_deref(), Some("g3"));
+        handle_key(&mut app, key(KeyCode::Char('[')));
+        assert_eq!(app.selected_thread.as_deref(), Some("g2"));
+        handle_key(&mut app, key(KeyCode::Char(']')));
+        assert_eq!(app.selected_thread.as_deref(), Some("g3"));
+        // Past the newest, the pick stays put.
+        handle_key(&mut app, key(KeyCode::Char(']')));
+        assert_eq!(app.selected_thread.as_deref(), Some("g3"));
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.selected_thread, None);
+        // The first Esc let go of the thread; focus stayed.
+        assert_eq!(app.focus, Focus::Messages);
+    }
+
+    #[test]
+    fn a_reply_lands_in_its_thread() {
+        let mut app = in_general();
+        let mut reply = boomslang::tui::demo::sent("me too", 7);
+        reply.reply_to_id = Some("g2".into());
+        let id = app.enqueue("ch-general".into(), "me too".into());
+        apply_event(&mut app, AppEvent::Sent(id, "ch-general".into(), Box::new(reply)));
+        let replies = app
+            .cache
+            .history("ch-general")
+            .and_then(|h| h.messages.iter().find(|m| m.id == "g2"))
+            .map_or(0, |m| m.replies.len());
+        assert_eq!(replies, 3);
+        // Not a new thread.
+        assert_eq!(app.cache.history("ch-general").map_or(0, |h| h.messages.len()), 3);
+    }
+
+    #[test]
+    fn channels_cannot_be_hidden_or_left() {
+        let mut app = in_general();
+        app.me = Some(boomslang::tui::demo::ME.into());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ctx = Ctx { client: None, tx, cache_path: None, pins_path: None };
+        assert!(dispatch(Action::ToggleHidden, &ctx, &mut app).is_ok());
+        assert!(app.chats().iter().any(|c| c.id == "ch-general" && !c.is_hidden()));
+        assert!(dispatch(Action::AskLeave, &ctx, &mut app).is_ok());
+        assert!(!app.overlay_is_open());
     }
 
     fn app_with_chats() -> App {

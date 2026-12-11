@@ -163,10 +163,16 @@ pub struct App {
     pub pins_changed: bool,
     /// The first chat row on screen.
     pub sidebar_offset: usize,
-    /// Where the first chat card was drawn, for clicks.
-    pub sidebar_top: u16,
-    /// Rows per chat card at the last draw.
-    pub sidebar_item_height: u16,
+    /// Where each chat card was drawn at the last frame, for clicks: the
+    /// first row, how many rows, and the chat's position.
+    pub sidebar_hits: Vec<(u16, u16, usize)>,
+    /// In a channel, the thread picked with `[` and `]`, by its root post.
+    /// What is written then replies in it; with none picked, it starts a
+    /// new thread.
+    pub selected_thread: Option<String>,
+    /// Whether the message pane should scroll the picked thread into view
+    /// at the next draw.
+    pub reveal_thread: bool,
     /// Where the message pane was drawn, for clicks.
     pub messages_area: Rect,
     /// Where the compose box was drawn, for clicks.
@@ -234,8 +240,9 @@ impl App {
             pinned: Vec::new(),
             pins_changed: false,
             sidebar_offset: 0,
-            sidebar_top: 0,
-            sidebar_item_height: 2,
+            sidebar_hits: Vec::new(),
+            selected_thread: None,
+            reveal_thread: false,
             messages_area: Rect::default(),
             compose_area: Rect::default(),
             term_focused: true,
@@ -438,10 +445,12 @@ impl App {
         let label = self.label(chat);
         words.iter().try_fold(0, |total, word| {
             let in_label = fuzzy::score(word, &label).map(|m| m.score + LABEL_PREFERENCE);
+            let team = chat.channel.as_ref().map(|c| c.team_name.as_str());
             let in_members = chat
                 .members
                 .iter()
                 .filter_map(|m| m.display_name.as_deref())
+                .chain(team)
                 .filter_map(|name| fuzzy::score(word, name).map(|m| m.score))
                 .max();
             in_label.max(in_members).map(|s| total + s)
@@ -470,22 +479,85 @@ impl App {
         positions
     }
 
-    /// The positions of the chats on show, in order: pinned chats, then
-    /// the rest, each newest activity first. While searching, the best
-    /// match comes first, and a pin only breaks ties. Hidden chats are
-    /// left out, except from a search, so they can be found again.
+    /// The positions of the chats on show, in order: pinned entries, then
+    /// chats newest activity first, then each team's channels. While
+    /// searching, chats then channels, each best match first, and a pin
+    /// only breaks ties. Hidden chats are left out, except from a search,
+    /// so they can be found again.
     pub fn visible_chats(&self) -> Vec<usize> {
         let searching = self.filter_words().is_some();
-        let mut scored: Vec<(usize, i32, bool)> = self
+        let mut scored: Vec<(usize, i32, bool, bool)> = self
             .chats()
             .iter()
             .enumerate()
             .filter(|(_, c)| searching || !c.is_hidden())
-            .filter_map(|(i, c)| self.filter_score(c).map(|s| (i, s, self.is_pinned(c))))
+            .filter_map(|(i, c)| {
+                self.filter_score(c)
+                    .map(|s| (i, s, self.is_pinned(c), c.is_channel()))
+            })
             .collect();
-        // Stable, so equal keys keep the recency order.
-        scored.sort_by_key(|&(_, score, pinned)| (std::cmp::Reverse(score), !pinned));
-        scored.into_iter().map(|(i, _, _)| i).collect()
+        // Stable, so equal keys keep the recency order for chats and the
+        // team-then-channel order for channels.
+        if searching {
+            scored.sort_by_key(|&(_, score, pinned, channel)| (channel, std::cmp::Reverse(score), !pinned));
+        } else {
+            scored.sort_by_key(|&(_, _, pinned, channel)| (!pinned, channel));
+        }
+        scored.into_iter().map(|(i, _, _, _)| i).collect()
+    }
+
+    /// The heading of the sidebar section a chat sits in.
+    pub fn section(&self, chat: &Chat) -> String {
+        let searching = self.filter_words().is_some();
+        match &chat.channel {
+            _ if !searching && self.is_pinned(chat) => "Pinned".to_string(),
+            Some(_) if searching => "Channels".to_string(),
+            Some(channel) => channel.team_name.clone(),
+            None => "Chats".to_string(),
+        }
+    }
+
+    /// Replace the chats, keeping the channels.
+    pub fn set_chat_list(&mut self, chats: Vec<Chat>) {
+        let channels = self.chats().iter().filter(|c| c.is_channel()).cloned();
+        let mut all: Vec<Chat> = chats.into_iter().filter(|c| !c.is_channel()).collect();
+        all.extend(channels);
+        self.set_chats(all);
+    }
+
+    /// Replace the channels, keeping the chats.
+    pub fn set_channel_list(&mut self, channels: Vec<Chat>) {
+        let mut all: Vec<Chat> = self.chats().iter().filter(|c| !c.is_channel()).cloned().collect();
+        all.extend(channels.into_iter().filter(Chat::is_channel));
+        self.set_chats(all);
+    }
+
+    /// Move the thread pick in a channel by `step`: `-1` toward older
+    /// threads, `1` toward newer. With nothing picked, `-1` picks the
+    /// newest. Returns whether the pick moved.
+    pub fn select_thread(&mut self, step: isize) -> bool {
+        let roots: Vec<String> = self.selected_history().map_or_else(Vec::new, |h| {
+            h.messages
+                .iter()
+                .filter(|m| !m.is_event())
+                .map(|m| m.id.clone())
+                .collect()
+        });
+        let here = self
+            .selected_thread
+            .as_ref()
+            .and_then(|id| roots.iter().position(|r| r == id));
+        let target = match here {
+            Some(at) => at.checked_add_signed(step).and_then(|t| roots.get(t)),
+            None if step < 0 => roots.last(),
+            None => None,
+        };
+        let Some(target) = target.cloned() else {
+            return false;
+        };
+        self.selected_thread = Some(target);
+        self.reveal_thread = true;
+        true
     }
 
     pub fn is_pinned(&self, chat: &Chat) -> bool {
@@ -575,6 +647,7 @@ impl App {
         self.scroll = 0;
         self.new_below = 0;
         self.divider = None;
+        self.selected_thread = None;
         if let Some(chat) = self.selected_chat().cloned() {
             let me = self.me.as_deref();
             let seen = self.cache.seen(&chat.id);

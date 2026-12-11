@@ -255,6 +255,26 @@ impl MessageCache {
         self.dirty |= history.upsert(vec![message]);
     }
 
+    /// Put a reply that was just sent into its thread. Returns whether the
+    /// thread was held; when it was not, the next fetch brings both.
+    pub fn push_reply(&mut self, channel_id: &str, root_id: &str, reply: ChatMessage) -> bool {
+        let Some(root) = self
+            .histories
+            .get_mut(channel_id)
+            .and_then(|h| h.messages.iter_mut().find(|m| m.id == root_id))
+        else {
+            return false;
+        };
+        if let Some(held) = root.replies.iter_mut().find(|r| r.id == reply.id) {
+            *held = reply;
+        } else {
+            root.replies.push(reply);
+            root.replies.sort_by_key(|r| r.created_at);
+        }
+        self.dirty = true;
+        true
+    }
+
     pub fn clear(&mut self) {
         *self = Self::new();
         self.dirty = true;
@@ -352,6 +372,28 @@ mod tests {
         cache
             .history(chat)
             .map_or_else(Vec::new, |h| h.messages.iter().map(|m| m.id.clone()).collect())
+    }
+
+    #[test]
+    fn a_sent_reply_joins_its_thread() {
+        let mut cache = MessageCache::new();
+        cache.merge_latest(
+            "chan",
+            MessagePage {
+                messages: vec![message("root", 1)],
+                older: None,
+            },
+        );
+        let mut reply = message("r1", 2);
+        reply.reply_to_id = Some("root".into());
+        assert!(cache.push_reply("chan", "root", reply.clone()));
+        assert!(cache.push_reply("chan", "root", reply));
+        let replies = cache
+            .history("chan")
+            .and_then(|h| h.messages.first())
+            .map_or(0, |root| root.replies.len());
+        assert_eq!(replies, 1);
+        assert!(!cache.push_reply("chan", "missing", message("r2", 3)));
     }
 
     #[test]
