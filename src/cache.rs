@@ -1,0 +1,450 @@
+//! A local copy of the chats and messages already loaded.
+//!
+//! The UI reads from here, never straight from Graph: switching to a chat
+//! shows what was last seen at once, and a fetch in the background brings
+//! it up to date. The cache is also written to disk, so a fresh start
+//! opens with the chat list and recent history instead of a blank screen.
+//!
+//! Messages are kept oldest first and deduplicated by id, so overlapping
+//! pages, a resent poll and a message echoed back after sending all merge
+//! into one history without special cases.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::chats::{Chat, ChatMessage, MessagePage};
+use crate::config::restrict_permissions;
+use crate::error::Result;
+
+/// The on-disk format this build reads and writes. A file in any other
+/// format is ignored and rebuilt.
+const FORMAT: u32 = 1;
+
+/// How many messages per chat are written to disk. Older ones are kept
+/// for the session, and fetched again on demand next time.
+pub const DISK_MESSAGES_PER_CHAT: usize = 200;
+
+/// Whether there is more history above what is held.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Older {
+    /// Not known yet: the newest page has to be fetched to learn it.
+    #[default]
+    Unknown,
+    /// More history, at this Graph `nextLink`.
+    More(String),
+    /// This is the start of the chat.
+    Done,
+}
+
+impl Older {
+    fn from_link(link: Option<String>) -> Self {
+        link.map_or(Self::Done, Self::More)
+    }
+}
+
+/// One chat's messages, oldest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct History {
+    pub messages: Vec<ChatMessage>,
+    pub older: Older,
+}
+
+impl History {
+    /// Insert or replace each message by id. Returns whether anything
+    /// changed.
+    fn upsert(&mut self, incoming: Vec<ChatMessage>) -> bool {
+        let mut changed = false;
+        let mut appended = false;
+        for message in incoming {
+            match self.messages.iter_mut().find(|m| m.id == message.id) {
+                Some(existing) if *existing != message => {
+                    *existing = message;
+                    changed = true;
+                }
+                Some(_) => {}
+                None => {
+                    self.messages.push(message);
+                    changed = true;
+                    appended = true;
+                }
+            }
+        }
+        if appended {
+            // Stable, so messages without a timestamp keep their place.
+            self.messages.sort_by_key(|m| m.created_at);
+        }
+        changed
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MessageCache {
+    #[serde(default)]
+    format: u32,
+    /// Whose chats these are. A cache for someone else is discarded.
+    #[serde(default)]
+    pub user_id: Option<String>,
+    #[serde(default)]
+    pub chats: Vec<Chat>,
+    #[serde(default)]
+    histories: HashMap<String, History>,
+    /// When each chat was last looked at here, for unread state.
+    #[serde(default)]
+    seen: HashMap<String, DateTime<Utc>>,
+    /// Whether anything changed since the last save.
+    #[serde(skip)]
+    dirty: bool,
+}
+
+impl Default for MessageCache {
+    fn default() -> Self {
+        Self {
+            format: FORMAT,
+            user_id: None,
+            chats: Vec::new(),
+            histories: HashMap::new(),
+            seen: HashMap::new(),
+            dirty: false,
+        }
+    }
+}
+
+impl MessageCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Read the cache file. A missing, unreadable or outdated file gives
+    /// an empty cache: the cache is only ever a head start.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .filter(|cache| cache.format == FORMAT)
+            .unwrap_or_default()
+    }
+
+    pub fn history(&self, chat_id: &str) -> Option<&History> {
+        self.histories.get(chat_id)
+    }
+
+    /// Record who is signed in. A cache that belongs to somebody else is
+    /// emptied, so one account never sees another's chats.
+    pub fn set_user(&mut self, user_id: &str) {
+        if self.user_id.as_deref() == Some(user_id) {
+            return;
+        }
+        if self.user_id.is_some() {
+            self.chats.clear();
+            self.histories.clear();
+            self.seen.clear();
+        }
+        self.user_id = Some(user_id.to_string());
+        self.dirty = true;
+    }
+
+    /// When a chat was last looked at here.
+    pub fn seen(&self, chat_id: &str) -> Option<DateTime<Utc>> {
+        self.seen.get(chat_id).copied()
+    }
+
+    /// Record that a chat was looked at, up to `at`. Never moves backward.
+    pub fn mark_seen(&mut self, chat_id: &str, at: DateTime<Utc>) {
+        let entry = self.seen.entry(chat_id.to_string()).or_insert(at);
+        if at > *entry {
+            *entry = at;
+        }
+        self.dirty = true;
+    }
+
+    pub fn set_chats(&mut self, chats: Vec<Chat>) {
+        let changed = chats.len() != self.chats.len()
+            || chats.iter().zip(&self.chats).any(|(a, b)| {
+                a.id != b.id
+                    || a.topic != b.topic
+                    || a.members != b.members
+                    || a.last_activity() != b.last_activity()
+            });
+        self.chats = chats;
+        self.dirty |= changed;
+    }
+
+    /// Merge the newest page of a chat. Returns whether anything changed.
+    pub fn merge_latest(&mut self, chat_id: &str, page: MessagePage) -> bool {
+        let history = self.histories.entry(chat_id.to_string()).or_default();
+        let mut incoming = page.messages;
+        incoming.reverse();
+
+        let overlaps = incoming
+            .iter()
+            .any(|m| history.messages.iter().any(|held| held.id == m.id));
+        let changed = if history.messages.is_empty() || !overlaps {
+            // Either nothing is held yet, or more happened while away than
+            // one page covers. Either way the held history no longer joins
+            // up with the new page, so start again from it.
+            let changed = history.messages != incoming;
+            history.messages = incoming;
+            history.older = Older::from_link(page.older);
+            changed
+        } else {
+            let changed = history.upsert(incoming);
+            if history.older == Older::Unknown {
+                // Pages overlap and merge by id, so a link to page two is
+                // safe even when more than one page is already held.
+                history.older = Older::from_link(page.older);
+            }
+            changed
+        };
+        self.dirty |= changed;
+        changed
+    }
+
+    /// Merge a page of older messages. Returns whether anything changed.
+    pub fn merge_older(&mut self, chat_id: &str, page: MessagePage) -> bool {
+        let history = self.histories.entry(chat_id.to_string()).or_default();
+        let changed = history.upsert(page.messages);
+        // Graph hands out a next link even when the next page is empty, so
+        // a page that adds nothing is the start of the chat.
+        history.older = if changed {
+            Older::from_link(page.older)
+        } else {
+            Older::Done
+        };
+        self.dirty = true;
+        changed
+    }
+
+    /// Forget where older history lives, after the link stopped working.
+    pub fn forget_older(&mut self, chat_id: &str) {
+        if let Some(history) = self.histories.get_mut(chat_id) {
+            history.older = Older::Unknown;
+        }
+    }
+
+    /// Add a message this client just sent.
+    pub fn push_sent(&mut self, chat_id: &str, message: ChatMessage) {
+        let history = self.histories.entry(chat_id.to_string()).or_default();
+        self.dirty |= history.upsert(vec![message]);
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::new();
+        self.dirty = true;
+    }
+
+    /// Whether there are changes to save, clearing the flag.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Serialise for disk, keeping only the newest messages of each chat.
+    pub fn to_json(&self) -> Result<String> {
+        let histories: HashMap<&String, History> = self
+            .histories
+            .iter()
+            .map(|(id, history)| {
+                let skip = history.messages.len().saturating_sub(DISK_MESSAGES_PER_CHAT);
+                let older = if skip > 0 {
+                    // The link pointed past the oldest message held, which
+                    // is no longer the oldest one written.
+                    Older::Unknown
+                } else {
+                    history.older.clone()
+                };
+                let messages = history.messages.get(skip..).unwrap_or_default().to_vec();
+                (id, History { messages, older })
+            })
+            .collect();
+
+        #[derive(Serialize)]
+        struct OnDisk<'a> {
+            format: u32,
+            user_id: &'a Option<String>,
+            chats: &'a [Chat],
+            histories: HashMap<&'a String, History>,
+            seen: &'a HashMap<String, DateTime<Utc>>,
+        }
+
+        Ok(serde_json::to_string(&OnDisk {
+            format: FORMAT,
+            user_id: &self.user_id,
+            chats: &self.chats,
+            histories,
+            seen: &self.seen,
+        })?)
+    }
+}
+
+/// Write the cache file owner-only, replacing the old one atomically so
+/// a crash mid-write never leaves a truncated file behind.
+pub fn save(path: &Path, json: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, json)?;
+    restrict_permissions(&temp)?;
+    std::fs::rename(&temp, path)?;
+    Ok(())
+}
+
+/// Remove the cache file, if there is one.
+pub fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+
+    use super::*;
+
+    fn message(id: &str, minute: u32) -> ChatMessage {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "createdDateTime": Utc.with_ymd_and_hms(2026, 12, 10, 12, minute, 0).single(),
+            "body": { "contentType": "text", "content": id },
+        }))
+        .expect("a message")
+    }
+
+    /// A page as Graph returns it: newest first.
+    fn page(ids: &[(&str, u32)], older: Option<&str>) -> MessagePage {
+        MessagePage {
+            messages: ids.iter().rev().map(|(id, m)| message(id, *m)).collect(),
+            older: older.map(str::to_string),
+        }
+    }
+
+    fn ids(cache: &MessageCache, chat: &str) -> Vec<String> {
+        cache
+            .history(chat)
+            .map(|h| h.messages.iter().map(|m| m.id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_first_page_is_held_oldest_first() {
+        let mut cache = MessageCache::new();
+        assert!(cache.merge_latest("c", page(&[("a", 1), ("b", 2)], Some("next"))));
+        assert_eq!(ids(&cache, "c"), ["a", "b"]);
+        assert_eq!(
+            cache.history("c").map(|h| h.older.clone()),
+            Some(Older::More("next".into()))
+        );
+    }
+
+    #[test]
+    fn a_repeated_poll_changes_nothing() {
+        let mut cache = MessageCache::new();
+        cache.merge_latest("c", page(&[("a", 1), ("b", 2)], None));
+        cache.take_dirty();
+        assert!(!cache.merge_latest("c", page(&[("a", 1), ("b", 2)], None)));
+        assert!(!cache.take_dirty());
+    }
+
+    #[test]
+    fn new_messages_join_the_end_and_older_pages_the_start() {
+        let mut cache = MessageCache::new();
+        cache.merge_latest("c", page(&[("b", 2), ("c", 3)], Some("p2")));
+        cache.merge_older("c", page(&[("a", 1)], None));
+        cache.merge_latest("c", page(&[("c", 3), ("d", 4)], Some("p2-again")));
+        assert_eq!(ids(&cache, "c"), ["a", "b", "c", "d"]);
+        // The start was reached; a later poll does not reopen it.
+        assert_eq!(cache.history("c").map(|h| h.older.clone()), Some(Older::Done));
+    }
+
+    #[test]
+    fn an_empty_older_page_is_the_start_whatever_its_link_says() {
+        let mut cache = MessageCache::new();
+        cache.merge_latest("c", page(&[("a", 1)], Some("p2")));
+        cache.merge_older("c", page(&[], Some("p3")));
+        assert_eq!(cache.history("c").map(|h| h.older.clone()), Some(Older::Done));
+    }
+
+    #[test]
+    fn a_page_that_does_not_join_up_replaces_the_history() {
+        let mut cache = MessageCache::new();
+        cache.merge_latest("c", page(&[("a", 1), ("b", 2)], None));
+        cache.merge_latest("c", page(&[("x", 30), ("y", 31)], Some("p2")));
+        assert_eq!(ids(&cache, "c"), ["x", "y"]);
+        assert_eq!(
+            cache.history("c").map(|h| h.older.clone()),
+            Some(Older::More("p2".into()))
+        );
+    }
+
+    #[test]
+    fn a_sent_message_is_not_doubled_by_the_next_poll() {
+        let mut cache = MessageCache::new();
+        cache.merge_latest("c", page(&[("a", 1)], None));
+        cache.push_sent("c", message("b", 2));
+        cache.merge_latest("c", page(&[("a", 1), ("b", 2)], None));
+        assert_eq!(ids(&cache, "c"), ["a", "b"]);
+    }
+
+    #[test]
+    fn seen_never_moves_backward_and_survives_a_reload(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut cache = MessageCache::new();
+        let later = Utc.with_ymd_and_hms(2026, 12, 10, 13, 0, 0).single().ok_or("time")?;
+        let earlier = Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).single().ok_or("time")?;
+        cache.mark_seen("c", later);
+        cache.mark_seen("c", earlier);
+        assert_eq!(cache.seen("c"), Some(later));
+
+        let reloaded: MessageCache = serde_json::from_str(&cache.to_json()?)?;
+        assert_eq!(reloaded.seen("c"), Some(later));
+        Ok(())
+    }
+
+    #[test]
+    fn another_accounts_cache_is_discarded() {
+        let mut cache = MessageCache::new();
+        cache.set_user("me");
+        cache.merge_latest("c", page(&[("a", 1)], None));
+        cache.set_user("me");
+        assert_eq!(ids(&cache, "c"), ["a"]);
+        cache.set_user("someone-else");
+        assert!(ids(&cache, "c").is_empty());
+    }
+
+    #[test]
+    fn the_disk_copy_is_trimmed_and_reloads(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut cache = MessageCache::new();
+        let many: Vec<(String, u32)> = (0..DISK_MESSAGES_PER_CHAT + 5)
+            .map(|i| (format!("m{i:04}"), 0))
+            .collect();
+        let refs: Vec<(&str, u32)> = many.iter().map(|(id, m)| (id.as_str(), *m)).collect();
+        cache.merge_latest("c", page(&refs, Some("p2")));
+
+        let dir = std::env::temp_dir().join(format!("boomslang-cache-{}", std::process::id()));
+        let path = dir.join("messages.json");
+        save(&path, &cache.to_json()?)?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        }
+
+        let loaded = MessageCache::load(&path);
+        let held = loaded.history("c").ok_or("no history")?;
+        assert_eq!(held.messages.len(), DISK_MESSAGES_PER_CHAT);
+        assert_eq!(held.messages.last().map(|m| m.id.as_str()), Some("m0204"));
+        assert_eq!(held.older, Older::Unknown);
+
+        remove(&path)?;
+        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+}

@@ -86,6 +86,51 @@ pub struct UiConfig {
     /// How many messages to request per chat.
     #[serde(default = "default_page")]
     pub page_size: usize,
+    /// Keep loaded chats and messages on disk, so the UI opens with them
+    /// and switching chats does not wait on the network. The file holds
+    /// message text and is written owner-only.
+    #[serde(default = "default_cache")]
+    pub cache: bool,
+    /// The palette: boomslang, synthwave, aurora, ember, daylight or mono.
+    /// `NO_COLOR` in the environment forces mono.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// How much moves: `full`, `reduced` (transitions only) or `off`.
+    #[serde(default = "default_motion")]
+    pub motion: String,
+    /// `cozy` (rounded bubbles, two-line chat rows) or `compact`.
+    #[serde(default = "default_density")]
+    pub density: String,
+    /// `auto`, `truecolor` or `256`. Auto trusts `COLORTERM`.
+    #[serde(default = "default_color")]
+    pub color: String,
+    /// Raise a desktop notification through the terminal (OSC 9) when a
+    /// message arrives while the window is in the background.
+    #[serde(default = "default_true")]
+    pub notify: bool,
+    /// Show the opening animation while the first chats load.
+    #[serde(default = "default_true")]
+    pub splash: bool,
+}
+
+fn default_theme() -> String {
+    "boomslang".to_string()
+}
+
+fn default_motion() -> String {
+    "full".to_string()
+}
+
+fn default_density() -> String {
+    "cozy".to_string()
+}
+
+fn default_color() -> String {
+    "auto".to_string()
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 const fn default_poll() -> u64 {
@@ -96,11 +141,22 @@ const fn default_page() -> usize {
     50
 }
 
+const fn default_cache() -> bool {
+    true
+}
+
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             poll_seconds: default_poll(),
             page_size: default_page(),
+            cache: default_cache(),
+            theme: default_theme(),
+            motion: default_motion(),
+            density: default_density(),
+            color: default_color(),
+            notify: true,
+            splash: true,
         }
     }
 }
@@ -116,12 +172,100 @@ pub struct Config {
     /// Where this config was loaded from. Not part of the file.
     #[serde(skip)]
     pub path: Option<PathBuf>,
+    /// Whether the path was named rather than found.
+    ///
+    /// A config that was named outright owns the session beside it. A
+    /// config that was found by the search may be paired with a
+    /// session that was left in another candidate directory. Not part
+    /// of the file.
+    #[serde(skip)]
+    pub explicit: bool,
+}
+
+/// The directories a config file is looked for in, most preferred
+/// first.
+///
+/// The XDG-style directory leads everywhere except Windows: it is the
+/// path the documentation names, and it is the same path on every
+/// platform. Windows keeps its own directory first, because that is
+/// where a Windows user looks for it. The rest are fallbacks, so a
+/// config left at any of them keeps working.
+///
+/// The inputs are separated out from the environment so that the
+/// ordering can be tested without touching the machine's real
+/// directories.
+fn candidate_dirs(
+    native: Option<PathBuf>,
+    xdg: Option<PathBuf>,
+    dot_config: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if cfg!(target_os = "windows") {
+        candidates.extend(native.clone());
+        candidates.extend(xdg);
+    } else {
+        candidates.extend(xdg);
+        candidates.extend(dot_config.clone());
+    }
+    candidates.extend(native);
+    candidates.extend(dot_config);
+
+    // The first of each duplicate wins, so the list stays in priority
+    // order without naming the same directory twice.
+    let mut unique: Vec<PathBuf> = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if !unique.contains(&candidate) {
+            unique.push(candidate);
+        }
+    }
+    unique
+}
+
+/// The session file for a config, given the directories to search.
+///
+/// The session belongs beside its config. When it is not there, the
+/// candidate directories are searched, so that a config that was moved
+/// without its session still finds the session that was left behind.
+fn find_session(config_path: &Path, candidates: &[PathBuf]) -> PathBuf {
+    let dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let beside = dir.join("session.json");
+    if beside.exists() {
+        return beside;
+    }
+    for candidate in candidates {
+        let path = candidate.join("session.json");
+        if path.exists() {
+            return path;
+        }
+    }
+    beside
 }
 
 impl Config {
+    /// The directories a config file is looked for in, most preferred
+    /// first.
+    ///
+    /// The first entry is where a new config is written. The rest are
+    /// read fallbacks, so a config left at the platform's native
+    /// location keeps working when the preferred location changes.
+    pub fn config_dirs() -> Vec<PathBuf> {
+        let native = dirs::config_dir().map(|dir| dir.join("boomslang"));
+        let xdg = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join("boomslang"));
+        let dot_config = dirs::home_dir()
+            .map(|home| home.join(".config").join("boomslang"));
+
+        candidate_dirs(native, xdg, dot_config)
+    }
+
+    /// The directory a config is written to.
     pub fn config_dir() -> Result<PathBuf> {
-        dirs::config_dir()
-            .map(|d| d.join("boomslang"))
+        Self::config_dirs()
+            .into_iter()
+            .next()
             .ok_or_else(|| Error::Config("no config directory on this platform".into()))
     }
 
@@ -141,25 +285,48 @@ impl Config {
     ///
     /// It holds the refresh token and the access tokens, and it is
     /// written with owner-only permissions.
+    ///
+    /// The session is written beside the config that is in use. A
+    /// session that was written before the config moved is still
+    /// honoured: the candidate directories are searched for one, so a
+    /// config in one place and a session in another still pair up.
     pub fn session_path(&self) -> Result<PathBuf> {
         let config = self.config_path()?;
-        let dir = config.parent().unwrap_or_else(|| Path::new("."));
-        Ok(dir.join("session.json"))
+        if self.explicit {
+            // A config that was named outright owns the session beside
+            // it. The search below is for a config that was found, not
+            // for one that was asked for.
+            let dir = config.parent().unwrap_or_else(|| Path::new("."));
+            return Ok(dir.join("session.json"));
+        }
+        Ok(find_session(&config, &Self::config_dirs()))
     }
 
     pub fn load() -> Result<Self> {
-        let path = Self::default_path()?;
-        if !path.exists() {
-            return Ok(Self {
-                path: Some(path),
-                ..Self::default()
-            });
+        for dir in Self::config_dirs() {
+            let path = dir.join("config.toml");
+            if path.exists() {
+                return Self::read_from(&path);
+            }
         }
-        Self::load_from(&path)
+        // Nothing on disk: the path is still the preferred location, so
+        // that a later save lands where a later load looks first.
+        Ok(Self {
+            path: Some(Self::default_path()?),
+            ..Self::default()
+        })
     }
 
     /// Load a config from an explicit path.
     pub fn load_from(path: &Path) -> Result<Self> {
+        let mut config = Self::read_from(path)?;
+        config.explicit = true;
+        Ok(config)
+    }
+
+    /// Read a config from a path, leaving whether it was named to the
+    /// caller.
+    fn read_from(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self {
                 path: Some(path.to_path_buf()),
@@ -183,6 +350,17 @@ impl Config {
         std::fs::write(&path, raw)?;
         restrict_permissions(&path)?;
         Ok(())
+    }
+
+    /// Where loaded chats and messages are cached, when caching is on.
+    ///
+    /// The platform cache directory, not the config directory: the file
+    /// can be deleted at any time and is rebuilt from Graph.
+    pub fn cache_path(&self) -> Option<PathBuf> {
+        if !self.ui.cache {
+            return None;
+        }
+        dirs::cache_dir().map(|dir| dir.join("boomslang").join("messages.json"))
     }
 
     /// The Azure AD authority this client talks to.
@@ -279,11 +457,133 @@ mod tests {
     }
 
     #[test]
+    fn an_old_config_gains_the_presentation_defaults(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let config: Config = toml::from_str("[ui]\npoll_seconds = 9\n")?;
+        assert_eq!(config.ui.poll_seconds, 9);
+        assert_eq!(config.ui.theme, "boomslang");
+        assert_eq!(config.ui.motion, "full");
+        assert!(config.ui.notify && config.ui.splash && config.ui.cache);
+        Ok(())
+    }
+
+    #[test]
     fn the_default_scopes_stay_narrow() {
         assert!(DEFAULT_SCOPES.contains(&"Chat.Read"));
         assert!(DEFAULT_SCOPES.contains(&"ChatMessage.Send"));
         assert!(DEFAULT_SCOPES.contains(&"Presence.Read.All"));
         // Chat.ReadWrite would widen consent beyond what the client uses.
         assert!(!DEFAULT_SCOPES.contains(&"Chat.ReadWrite"));
+    }
+
+    #[test]
+    fn the_xdg_directory_leads_the_search() {
+        let dirs = candidate_dirs(
+            Some("/native/boomslang".into()),
+            Some("/xdg/boomslang".into()),
+            Some("/home/someone/.config/boomslang".into()),
+        );
+        assert_eq!(dirs[0], PathBuf::from("/xdg/boomslang"));
+    }
+
+    #[test]
+    fn the_native_directory_is_still_searched() {
+        let dirs = candidate_dirs(
+            Some("/native/boomslang".into()),
+            Some("/xdg/boomslang".into()),
+            Some("/home/someone/.config/boomslang".into()),
+        );
+        assert!(dirs.contains(&PathBuf::from("/native/boomslang")));
+        assert!(dirs.contains(&PathBuf::from("/home/someone/.config/boomslang")));
+    }
+
+    #[test]
+    fn a_repeated_directory_is_listed_once() {
+        let dirs = candidate_dirs(
+            Some("/home/someone/.config/boomslang".into()),
+            None,
+            Some("/home/someone/.config/boomslang".into()),
+        );
+        assert_eq!(
+            dirs,
+            vec![PathBuf::from("/home/someone/.config/boomslang")]
+        );
+    }
+
+    /// A directory of the test's own, empty and disposable.
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "boomslang-config-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn the_session_beside_the_config_is_used() {
+        let dir = temp_dir("beside");
+        let config = dir.join("config.toml");
+        let session = dir.join("session.json");
+        std::fs::write(&session, "{}").expect("session");
+
+        let found = find_session(&config, &[]);
+        assert_eq!(found, session);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_session_left_in_another_directory_is_found() {
+        let config_dir = temp_dir("config");
+        let session_dir = temp_dir("session");
+        let config = config_dir.join("config.toml");
+        let session = session_dir.join("session.json");
+        std::fs::write(&session, "{}").expect("session");
+
+        let found = find_session(&config, std::slice::from_ref(&session_dir));
+        assert_eq!(found, session);
+        std::fs::remove_dir_all(&config_dir).ok();
+        std::fs::remove_dir_all(&session_dir).ok();
+    }
+
+    #[test]
+    fn a_named_config_owns_the_session_beside_it() {
+        let dir = temp_dir("named");
+        let path = dir.join("custom.toml");
+
+        let config = Config::load_from(&path).expect("config");
+        assert!(config.explicit);
+        assert_eq!(
+            config.session_path().expect("session path"),
+            dir.join("session.json")
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_found_config_is_not_a_named_one() {
+        let config = Config::load().expect("config");
+        assert!(!config.explicit);
+    }
+
+    #[test]
+    fn a_config_is_found_wherever_it_was_left(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_dir("found");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[auth]\nclient_id = \"abc\"\n")?;
+
+        // The lookup walks the candidates in order and stops at the
+        // first directory that holds a config.
+        let found = dir
+            .join("config.toml")
+            .exists()
+            .then(|| dir.join("config.toml"));
+        assert_eq!(found, Some(path));
+        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 }

@@ -15,7 +15,8 @@ anyhow = "1.0.105"
 base64 = "0.22.1"
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive"] }
-cornichon = "0.1.0"
+# The UI toolkit, from the sibling checkout; `fx` brings the transitions.
+cornichon = { path = "../cornichon/crates/cornichon", features = ["fx"] }
 crossterm = "0.29.0"
 dirs = "7.0.0"
 rand = "0.9.5"
@@ -28,4 +29,5 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "process", "sync", "time", "signal"] }
 toml = "1.2.3"
 tracing = "0.1.44"
+unicode-width = "0.2.3"
 url = "2.5.4"

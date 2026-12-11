@@ -1,0 +1,797 @@
+//! The conversation, drawn as bubbles.
+//!
+//! Other people's messages sit on the left under their avatar; yours sit
+//! on the right. Consecutive messages from one person share a bubble. The
+//! bubbles, rich text, avatars and skeletons are cornichon's; what is here
+//! is what a Teams message carries — replies, reactions, mentions, files,
+//! edits, importance, events — and how a conversation is grouped.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Local, NaiveDate, Utc};
+use cornichon::adapters::ratatui::bubble::{Bubble, BubbleRow, Side};
+use cornichon::adapters::ratatui::paint;
+use cornichon::adapters::ratatui::rich::styled_rows;
+use cornichon::domain::color::mix;
+use cornichon::domain::motion::ease_out_cubic;
+use cornichon::domain::rich::{self, RichLine};
+use cornichon::domain::text::truncate;
+use cornichon::{Density, Motion, Palette};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
+
+use crate::api::chats::ChatMessage;
+use crate::cache::{History, Older};
+
+/// Columns to the left of other people's bubbles: the avatar's.
+const GUTTER: usize = 6;
+
+/// Messages from one person this close together share a bubble.
+const GROUP_MINUTES: i64 = 5;
+
+/// What the pane needs to draw a conversation.
+pub struct View<'a> {
+    pub history: Option<&'a History>,
+    pub me: Option<&'a str>,
+    pub theme: &'a Palette,
+    pub width: usize,
+    pub height: usize,
+    pub density: Density,
+    pub motion: Motion,
+    pub loading: bool,
+    pub loading_older: bool,
+    /// Messages after this are new since you last looked.
+    pub divider: Option<DateTime<Utc>>,
+    /// Your messages still on their way, oldest first, with how long
+    /// each has been waiting.
+    pub outbox: Vec<(&'a str, f32)>,
+    /// How brightly each just-arrived message glows.
+    pub glow: &'a HashMap<String, f32>,
+    pub t: f32,
+}
+
+/// The pane's rows and the links on them.
+#[derive(Default)]
+pub struct Rendered {
+    pub lines: Vec<Line<'static>>,
+    /// Each link and the row it is on.
+    pub links: Vec<(usize, String)>,
+}
+
+impl Rendered {
+    fn push(&mut self, spans: Vec<Span<'static>>) {
+        self.lines.push(Line::from(spans));
+    }
+
+    fn blank(&mut self) {
+        self.lines.push(Line::default());
+    }
+}
+
+/// One row of a bubble's content, with the links on it.
+struct Row {
+    row: BubbleRow,
+    links: Vec<String>,
+}
+
+impl Row {
+    fn plain(text: String, style: Style, bg: Color) -> Self {
+        Self {
+            row: BubbleRow::new(vec![Span::styled(text, style.bg(bg))], bg),
+            links: Vec::new(),
+        }
+    }
+}
+
+/// A quoted reply, as the rows above a message's text.
+fn quote_rows(message: &ChatMessage, theme: &Palette, width: usize, bg: Color) -> Vec<Row> {
+    let Some(quote) = message.quoted_reply() else {
+        return Vec::new();
+    };
+    let bar = Style::default().fg(theme.person(&quote.author)).bg(bg);
+    let who = Style::default()
+        .fg(theme.muted)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
+    let quoted = Style::default()
+        .fg(theme.faint)
+        .bg(bg)
+        .add_modifier(Modifier::ITALIC);
+    let mut rows = vec![Row {
+        row: BubbleRow::new(
+            vec![
+                Span::styled("▎ ", bar),
+                Span::styled(format!("↩ {}", quote.author), who),
+            ],
+            bg,
+        ),
+        links: Vec::new(),
+    }];
+    let wrapped = rich::wrap(&RichLine::plain(quote.preview), width.saturating_sub(2).max(4));
+    let shown = wrapped.len().min(2);
+    for (i, segs) in wrapped.into_iter().take(2).enumerate() {
+        let mut text: String = segs.iter().map(|s| s.text.as_str()).collect();
+        if i + 1 == shown && shown == 2 {
+            text.push('…');
+        }
+        rows.push(Row {
+            row: BubbleRow::new(vec![Span::styled("▎ ", bar), Span::styled(text, quoted)], bg),
+            links: Vec::new(),
+        });
+    }
+    rows
+}
+
+/// Reactions as a row of chips.
+fn reaction_row(message: &ChatMessage, theme: &Palette, me: Option<&str>, bg: Color) -> Option<Row> {
+    let reactions = message.reaction_summary(me);
+    if reactions.is_empty() {
+        return None;
+    }
+    let mut spans = Vec::new();
+    for (i, (emoji, count, mine)) in reactions.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(" ", Style::default().bg(bg)));
+        }
+        let chip_bg = if *mine {
+            mix(bg, theme.accent, 0.35)
+        } else {
+            mix(bg, theme.text, 0.10)
+        };
+        spans.push(Span::styled(
+            format!(" {emoji} {count} "),
+            Style::default()
+                .fg(if *mine { theme.text } else { theme.muted })
+                .bg(chip_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    Some(Row {
+        row: BubbleRow::new(spans, bg),
+        links: Vec::new(),
+    })
+}
+
+/// The body of one message as rows, wrapped to `width`.
+fn message_rows(message: &ChatMessage, view: &View<'_>, width: usize, bg: Color) -> Vec<Row> {
+    let theme = view.theme;
+    let muted_italic = Style::default()
+        .fg(theme.faint)
+        .add_modifier(Modifier::ITALIC);
+
+    if message.deleted_at.is_some() {
+        return vec![Row::plain("⊘ this message was deleted".into(), muted_italic, bg)];
+    }
+
+    let mut rows = quote_rows(message, theme, width, bg);
+
+    let content = message
+        .body
+        .as_ref()
+        .and_then(|b| b.content.as_deref())
+        .unwrap_or_default();
+    let is_html = message
+        .body
+        .as_ref()
+        .and_then(|b| b.content_type.as_deref())
+        .is_some_and(|t| t.eq_ignore_ascii_case("html"));
+    for line in rich::parse(content, is_html) {
+        for styled in styled_rows(&line, width, theme, theme.text, bg) {
+            rows.push(Row {
+                row: BubbleRow {
+                    spans: styled.spans,
+                    width: styled.width,
+                    bg,
+                },
+                links: styled.links,
+            });
+        }
+    }
+
+    for attachment in &message.attachments {
+        if attachment.content_type.as_deref() == Some("messageReference") {
+            continue;
+        }
+        let name = attachment
+            .name
+            .clone()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "attachment".to_string());
+        rows.push(Row::plain(
+            truncate(&format!("📎 {name}"), width),
+            Style::default()
+                .fg(theme.link)
+                .add_modifier(Modifier::UNDERLINED),
+            bg,
+        ));
+    }
+
+    if rows.is_empty() {
+        rows.push(Row::plain("(empty message)".into(), muted_italic, bg));
+    }
+
+    rows.extend(reaction_row(message, theme, view.me, bg));
+
+    if message.is_edited()
+        && let Some(last) = rows.last_mut()
+        && last.row.width + 2 <= width
+    {
+        last.row
+            .spans
+            .push(Span::styled(" ✎", Style::default().fg(theme.faint).bg(bg)));
+        last.row.width += 2;
+    }
+    rows
+}
+
+/// A full-width rule naming the day, centred.
+fn day_rule(day: NaiveDate, view: &View<'_>) -> Vec<Span<'static>> {
+    let today = Local::now().date_naive();
+    let label = if day == today {
+        "Today".to_string()
+    } else if today.pred_opt() == Some(day) {
+        "Yesterday".to_string()
+    } else {
+        day.format("%A, %-d %B %Y").to_string()
+    };
+    let theme = view.theme;
+    let width = view.width;
+    let label = truncate(&format!(" ◆ {label} ◆ "), width);
+    let label_width = label.width();
+    let left = width.saturating_sub(label_width) / 2;
+    let right = width.saturating_sub(label_width + left);
+    let rule = |from: usize, count: usize| -> Vec<Span<'static>> {
+        (from..from + count)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let x = i as f32 / width.max(1) as f32;
+                Span::styled("─", Style::default().fg(mix(theme.panel, theme.gradient_at(x), 0.55)))
+            })
+            .collect()
+    };
+    let mut spans = rule(0, left);
+    spans.push(Span::styled(
+        label,
+        Style::default()
+            .fg(theme.accent2)
+            .add_modifier(Modifier::BOLD),
+    ));
+    spans.extend(rule(left + label_width, right));
+    spans
+}
+
+/// Text centred across the pane in a pill.
+fn centered_pill(text: &str, view: &View<'_>, fg: Color, bg: Color) -> Vec<Span<'static>> {
+    let pill = truncate(&format!(" {text} "), view.width.saturating_sub(2));
+    let left = view.width.saturating_sub(pill.width() + 2) / 2;
+    let edge = Style::default().fg(bg);
+    vec![
+        Span::raw(" ".repeat(left)),
+        Span::styled("▐", edge),
+        Span::styled(pill, Style::default().fg(fg).bg(bg)),
+        Span::styled("▌", edge),
+    ]
+}
+
+fn header_badges(group: &[&ChatMessage], view: &View<'_>) -> Vec<Span<'static>> {
+    let theme = view.theme;
+    let mut spans = Vec::new();
+    if group.iter().any(|m| m.importance.as_deref() == Some("urgent")) {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            " ‼ URGENT ",
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.danger)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if group.iter().any(|m| m.is_important()) {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            " ! important ",
+            Style::default()
+                .fg(theme.danger)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(me) = view.me
+        && group.iter().any(|m| m.mentions_user(me))
+    {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            " @you ",
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.mention)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|s| s.content.width()).sum()
+}
+
+/// The header over a bubble: avatar, name and time on the left for other
+/// people; time and "you" on the right for you.
+fn group_header(first: &ChatMessage, group: &[&ChatMessage], view: &View<'_>, mine: bool, color: Color) -> Vec<Span<'static>> {
+    let theme = view.theme;
+    let when = first
+        .created_at
+        .map(|t| t.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_default();
+    let badges = header_badges(group, view);
+    let name_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
+    let time_style = Style::default().fg(theme.faint);
+    if mine {
+        let mut spans = badges;
+        spans.push(Span::styled(format!("  {when}  "), time_style));
+        spans.push(Span::styled("you", name_style));
+        spans.push(Span::raw(" "));
+        if spans_width(&spans) > view.width {
+            spans = vec![Span::styled(truncate(&format!("{when} you "), view.width), name_style)];
+        }
+        let pad = view.width.saturating_sub(spans_width(&spans));
+        spans.insert(0, Span::raw(" ".repeat(pad)));
+        spans
+    } else {
+        let name = first.author();
+        let when = format!("  {when}");
+        let room = view.width.saturating_sub(GUTTER + when.width());
+        let mut spans = vec![Span::raw(" ")];
+        spans.extend(paint::avatar(&name, color, Color::Reset));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(truncate(&name, room), name_style));
+        spans.push(Span::styled(when, time_style));
+        if spans_width(&spans) + spans_width(&badges) <= view.width {
+            spans.extend(badges);
+        }
+        if spans_width(&spans) > view.width {
+            spans = vec![Span::styled(truncate(&first.author(), view.width), name_style)];
+        }
+        spans
+    }
+}
+
+/// Draw one bubble's worth of messages from one person.
+fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>) {
+    let Some(first) = group.first() else {
+        return;
+    };
+    let theme = view.theme;
+    let mine = view.me.is_some() && first.author_id() == view.me;
+    let key = first
+        .author_id()
+        .map_or_else(|| first.author(), str::to_string);
+    let color = if mine { theme.own } else { theme.person(&key) };
+    let fill = theme.tint(color, if mine { 0.22 } else { 0.13 });
+    let (side, inset) = if mine { (Side::Right, 0) } else { (Side::Left, GUTTER) };
+    let width = Bubble::content_width(view.width, inset);
+
+    let mut rows: Vec<Row> = Vec::new();
+    for message in group {
+        let mut bg = fill;
+        if view.me.is_some_and(|me| message.mentions_user(me)) {
+            bg = mix(bg, theme.mention, 0.12);
+        }
+        let glow = view.glow.get(&message.id).copied().unwrap_or(0.0);
+        if glow > 0.0 {
+            bg = mix(bg, theme.accent, 0.45 * ease_out_cubic(glow));
+        }
+        rows.extend(message_rows(message, view, width, bg));
+    }
+
+    out.push(group_header(first, group, view, mine, color));
+    let cozy = view.density == Density::Cozy;
+    let first_row = out.lines.len() + usize::from(cozy);
+    for (i, row) in rows.iter().enumerate() {
+        for link in &row.links {
+            out.links.push((first_row + i, link.clone()));
+        }
+    }
+    out.lines.extend(
+        Bubble::new(side, view.width, fill)
+            .inset(inset)
+            .density(view.density)
+            .rows(rows.into_iter().map(|r| r.row))
+            .lines(),
+    );
+}
+
+/// A message of yours that has not been confirmed yet.
+fn draw_pending(out: &mut Rendered, text: &str, waited: f32, view: &View<'_>) {
+    let theme = view.theme;
+    let fill = mix(theme.tint(theme.own, 0.22), theme.panel, 0.45);
+    let width = Bubble::content_width(view.width, 0);
+    let rows = text.split('\n').flat_map(|part| {
+        rich::wrap(&RichLine::plain(part), width)
+            .into_iter()
+            .map(|segs| {
+                let row: String = segs.iter().map(|s| s.text.as_str()).collect();
+                BubbleRow::text(row, theme.muted, fill)
+            })
+            .collect::<Vec<_>>()
+    });
+    out.lines.extend(
+        Bubble::new(Side::Right, view.width, fill)
+            .density(view.density)
+            .rows(rows)
+            .lines(),
+    );
+    let status = if view.motion.transitions() {
+        format!("{} sending", paint::spinner(view.t + waited))
+    } else {
+        "… sending".to_string()
+    };
+    let pad = view.width.saturating_sub(status.width() + 1);
+    out.push(vec![
+        Span::raw(" ".repeat(pad)),
+        Span::styled(status, Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC)),
+    ]);
+}
+
+/// Placeholder bubbles with a shimmer, while a chat loads for the first
+/// time.
+fn skeleton(out: &mut Rendered, view: &View<'_>) {
+    let theme = view.theme;
+    let w = view.width;
+    let t = if view.motion.transitions() { view.t } else { 0.0 };
+    let shapes: [(bool, usize, usize); 6] = [
+        (false, 3, 2),
+        (true, 2, 1),
+        (false, 2, 3),
+        (false, 5, 1),
+        (true, 4, 2),
+        (false, 3, 2),
+    ];
+    for (mine, header, lines) in shapes.iter().cycle().take(view.height / 4 + 1) {
+        let bubble = (w * (header + 3) / 10).clamp(8, w.saturating_sub(GUTTER + 2).max(8));
+        if *mine {
+            let x = w.saturating_sub(bubble + 1);
+            out.push(paint::skeleton_bar(w.saturating_sub(10), 8, w, theme, t));
+            for _ in 0..*lines {
+                out.push(paint::skeleton_bar(x, bubble, w, theme, t));
+            }
+        } else {
+            out.push(paint::skeleton_bar(1, 4 + header * 3, w, theme, t));
+            for _ in 0..*lines {
+                out.push(paint::skeleton_bar(GUTTER, bubble, w, theme, t));
+            }
+        }
+        out.blank();
+    }
+}
+
+/// The whole pane, top to bottom.
+pub fn render(view: &View<'_>) -> Rendered {
+    let mut out = Rendered::default();
+    let theme = view.theme;
+    let muted = Style::default().fg(theme.muted);
+
+    let Some(history) = view.history.filter(|h| !h.messages.is_empty()) else {
+        if view.loading {
+            skeleton(&mut out, view);
+        } else {
+            for _ in 0..view.height.saturating_sub(3) / 2 {
+                out.blank();
+            }
+            let text = truncate("✦ no messages yet — say hello ✦", view.width);
+            let text = text.as_str();
+            let pad = view.width.saturating_sub(text.width()) / 2;
+            let mut spans = vec![Span::raw(" ".repeat(pad))];
+            spans.extend(paint::gradient_text(
+                text,
+                theme,
+                view.t * 0.1,
+                view.motion.ambient().then_some(view.t),
+                Modifier::BOLD,
+            ));
+            out.push(spans);
+        }
+        for (text, waited) in &view.outbox {
+            draw_pending(&mut out, text, *waited, view);
+        }
+        return out;
+    };
+
+    // What is above the oldest message held.
+    let top = if view.loading_older {
+        format!("{} loading older messages", paint::spinner(view.t))
+    } else if history.older == Older::Done {
+        "✦ the beginning of this conversation ✦".to_string()
+    } else {
+        "↑ scroll up for older messages".to_string()
+    };
+    let top = truncate(&top, view.width);
+    let pad = view.width.saturating_sub(top.width()) / 2;
+    if history.older == Older::Done && !view.loading_older {
+        let mut spans = vec![Span::raw(" ".repeat(pad))];
+        spans.extend(paint::gradient_text(&top, theme, 0.0, None, Modifier::ITALIC));
+        out.push(spans);
+    } else {
+        out.push(vec![
+            Span::raw(" ".repeat(pad)),
+            Span::styled(top, muted.add_modifier(Modifier::ITALIC)),
+        ]);
+    }
+
+    let mut last_day: Option<NaiveDate> = None;
+    let mut divider_drawn = false;
+    let messages = &history.messages;
+    let mut i = 0;
+    while let Some(message) = messages.get(i) {
+        let at = message.created_at.map(|t| t.with_timezone(&Local));
+
+        if let Some(day) = at.map(|t| t.date_naive())
+            && last_day != Some(day)
+        {
+            out.blank();
+            out.push(day_rule(day, view));
+            last_day = Some(day);
+        }
+
+        if !divider_drawn
+            && let (Some(from), Some(created)) = (view.divider, message.created_at)
+            && created > from
+            && message.author_id() != view.me
+        {
+            divider_drawn = true;
+            out.blank();
+            let label = " NEW ";
+            let line_width = view.width.saturating_sub(label.width() + 1);
+            out.push(vec![
+                Span::styled("─".repeat(line_width), Style::default().fg(theme.danger)),
+                Span::styled(
+                    label,
+                    Style::default()
+                        .fg(theme.bg)
+                        .bg(theme.danger)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]);
+        }
+
+        if message.is_event() {
+            let text = message.event_text().unwrap_or_else(|| message.text());
+            if !text.trim().is_empty() {
+                out.blank();
+                out.push(centered_pill(&text, view, theme.muted, theme.raised));
+            }
+            i += 1;
+            continue;
+        }
+
+        // Gather the run of messages that share this bubble.
+        let key = message.author_id().map(str::to_string);
+        let mut group: Vec<&ChatMessage> = vec![message];
+        let mut last_at = message.created_at;
+        let mut j = i + 1;
+        while let Some(next) = messages.get(j) {
+            let same_author = !next.is_event()
+                && next.author_id().map(str::to_string) == key
+                && next.author() == message.author();
+            let close = matches!(
+                (last_at, next.created_at),
+                (Some(a), Some(b)) if (b - a).num_minutes() < GROUP_MINUTES
+                    && a.with_timezone(&Local).date_naive() == b.with_timezone(&Local).date_naive()
+            );
+            let crosses_divider = view.divider.is_some_and(|from| {
+                !divider_drawn
+                    && next.created_at.is_some_and(|c| c > from)
+                    && next.author_id() != view.me
+            });
+            if !same_author || !close || crosses_divider {
+                break;
+            }
+            group.push(next);
+            last_at = next.created_at;
+            j += 1;
+        }
+
+        out.blank();
+        draw_group(&mut out, &group, view);
+        i = j;
+    }
+
+    for (text, waited) in &view.outbox {
+        out.blank();
+        draw_pending(&mut out, text, *waited, view);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+    use crate::api::chats::{IdentitySet, MessageBody, Reaction, User};
+    use crate::tui::theme::BOOMSLANG;
+
+    fn message(id: &str, author: &str, minute: u32, html: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            created_at: Utc.with_ymd_and_hms(2026, 12, 9, 20, minute, 0).single(),
+            kind: Some("message".into()),
+            from: Some(IdentitySet {
+                user: Some(User {
+                    id: Some(author.into()),
+                    display_name: Some(author.into()),
+                    principal_name: None,
+                }),
+            }),
+            body: Some(MessageBody {
+                content: Some(html.into()),
+                content_type: Some("html".into()),
+            }),
+            ..ChatMessage::default()
+        }
+    }
+
+    fn view<'a>(history: &'a History, glow: &'a HashMap<String, f32>, width: usize) -> View<'a> {
+        View {
+            history: Some(history),
+            me: Some("Nick Campbell"),
+            theme: &BOOMSLANG,
+            width,
+            height: 30,
+            density: Density::Cozy,
+            motion: Motion::Off,
+            loading: false,
+            loading_older: false,
+            divider: None,
+            outbox: Vec::new(),
+            glow,
+            t: 0.0,
+        }
+    }
+
+    fn text(rendered: &Rendered) -> Vec<String> {
+        rendered.lines.iter().map(ToString::to_string).collect()
+    }
+
+    fn history(messages: Vec<ChatMessage>) -> History {
+        History {
+            messages,
+            older: Older::Done,
+        }
+    }
+
+    #[test]
+    fn a_run_from_one_person_shares_a_bubble() {
+        let h = history(vec![
+            message("1", "Steven Baker", 7, "<p>first</p>"),
+            message("2", "Steven Baker", 8, "<p>second</p>"),
+            message("3", "Ben Crowley", 9, "<p>reply</p>"),
+        ]);
+        let glow = HashMap::new();
+        let rows = text(&render(&view(&h, &glow, 60)));
+        let headers = rows.iter().filter(|r| r.contains("Steven Baker")).count();
+        assert_eq!(headers, 1, "{rows:#?}");
+        assert_eq!(rows.iter().filter(|r| r.contains('▗')).count(), 2, "{rows:#?}");
+    }
+
+    #[test]
+    fn your_messages_sit_on_the_right() {
+        let h = history(vec![message("1", "Nick Campbell", 7, "<p>mine</p>")]);
+        let glow = HashMap::new();
+        let rendered = render(&view(&h, &glow, 40));
+        let rows = text(&rendered);
+        let body = rows.iter().find(|r| r.contains("mine")).cloned().unwrap_or_default();
+        assert!(body.starts_with("    "), "{body:?}");
+        assert!(rows.iter().any(|r| r.trim_end().ends_with("you")), "{rows:#?}");
+    }
+
+    #[test]
+    fn no_row_is_wider_than_the_pane() {
+        let long = "word ".repeat(80);
+        let h = history(vec![
+            message("1", "Steven Baker", 7, &format!("<p>{long}</p>")),
+            message("2", "Nick Campbell", 8, &format!("<p>{long}</p>")),
+            message("3", "Ben Crowley", 9, "<pre><code>a very long line of code that will need to be wrapped somewhere</code></pre>"),
+        ]);
+        let glow = HashMap::new();
+        for width in [20, 33, 60, 120] {
+            let rendered = render(&view(&h, &glow, width));
+            for line in &rendered.lines {
+                assert!(line.width() <= width, "width {width}: {:?}", line.to_string());
+            }
+        }
+    }
+
+    #[test]
+    fn reactions_and_replies_are_shown() {
+        let mut m = message("1", "Steven Baker", 7, "<p>sure</p>");
+        m.reactions.push(Reaction {
+            reaction_type: Some("like".into()),
+            user: None,
+        });
+        m.reactions.push(Reaction {
+            reaction_type: Some("like".into()),
+            user: None,
+        });
+        m.attachments.push(crate::api::chats::Attachment {
+            content_type: Some("messageReference".into()),
+            content: Some(
+                r#"{"messagePreview":"can you check the IP?","messageSender":{"user":{"displayName":"Ben Crowley"}}}"#
+                    .into(),
+            ),
+            ..Default::default()
+        });
+        let h = history(vec![m]);
+        let glow = HashMap::new();
+        let rows = text(&render(&view(&h, &glow, 60)));
+        assert!(rows.iter().any(|r| r.contains("👍 2")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("↩ Ben Crowley")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("can you check the IP?")), "{rows:#?}");
+    }
+
+    #[test]
+    fn links_are_reported_with_their_rows() {
+        let h = history(vec![message(
+            "1",
+            "Steven Baker",
+            7,
+            r#"<p>see <a href="https://example.com">the doc</a></p>"#,
+        )]);
+        let glow = HashMap::new();
+        let rendered = render(&view(&h, &glow, 60));
+        let (row, href) = rendered.links.first().cloned().unwrap_or_default();
+        assert_eq!(href, "https://example.com");
+        assert!(rendered.lines.get(row).is_some_and(|l| l.to_string().contains("the doc")));
+    }
+
+    #[test]
+    fn the_new_divider_sits_before_the_first_unread_message() {
+        let h = history(vec![
+            message("1", "Steven Baker", 7, "<p>old</p>"),
+            message("2", "Steven Baker", 8, "<p>new</p>"),
+        ]);
+        let glow = HashMap::new();
+        let mut v = view(&h, &glow, 60);
+        v.divider = Utc.with_ymd_and_hms(2026, 12, 9, 20, 7, 30).single();
+        let rows = text(&render(&v));
+        let divider = rows.iter().position(|r| r.contains("NEW"));
+        let old = rows.iter().position(|r| r.contains("old"));
+        let new = rows.iter().position(|r| r.contains("new"));
+        assert!(old < divider && divider < new, "{rows:#?}");
+    }
+
+    #[test]
+    fn compact_bubbles_have_no_caps() {
+        let h = history(vec![message("1", "Steven Baker", 7, "<p>hi</p>")]);
+        let glow = HashMap::new();
+        let mut v = view(&h, &glow, 40);
+        v.density = Density::Compact;
+        let rows = text(&render(&v));
+        assert!(!rows.iter().any(|r| r.contains('▗')));
+    }
+
+    #[test]
+    fn pending_messages_say_they_are_sending() {
+        let h = history(vec![message("1", "Steven Baker", 7, "<p>hi</p>")]);
+        let glow = HashMap::new();
+        let mut v = view(&h, &glow, 40);
+        v.outbox = vec![("on my way", 0.0)];
+        let rows = text(&render(&v));
+        assert!(rows.iter().any(|r| r.contains("on my way")));
+        assert!(rows.iter().any(|r| r.contains("sending")));
+    }
+
+    #[test]
+    fn loading_shows_skeletons_and_empty_says_hello() {
+        let glow = HashMap::new();
+        let empty = History::default();
+        let mut v = View {
+            history: None,
+            loading: true,
+            ..view(&empty, &glow, 40)
+        };
+        assert!(render(&v).lines.len() > 4);
+        v.loading = false;
+        let rows = text(&render(&v));
+        assert!(rows.iter().any(|r| r.contains("say hello")));
+    }
+}

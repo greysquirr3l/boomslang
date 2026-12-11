@@ -12,6 +12,7 @@
 //! `muss` — it is a standalone implementation of the same idea.
 
 pub mod api;
+pub mod cache;
 pub mod auth;
 pub mod config;
 pub mod cornichon_menu;

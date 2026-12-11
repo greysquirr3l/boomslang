@@ -1,0 +1,277 @@
+//! A demo workspace, for `boomslang demo` and the screenshots.
+//!
+//! Everyone and everything here is made up. Nothing is fetched and no
+//! account is involved: the demo exists so the interface can be tried,
+//! recorded and tested without signing in.
+
+use std::time::Instant;
+
+use chrono::{DateTime, Duration as Span, Utc};
+
+use crate::api::chats::{
+    Attachment, Chat, ChatMember, ChatMessage, IdentitySet, Mention, MessageBody, MessagePage,
+    Reaction, User, Viewpoint,
+};
+use crate::cache::MessageCache;
+use crate::tui::app::{App, Focus};
+
+/// The demo's own user id.
+pub const ME: &str = "u-me";
+
+fn user(id: &str, name: &str) -> IdentitySet {
+    IdentitySet {
+        user: Some(User {
+            id: Some(id.into()),
+            display_name: Some(name.into()),
+            principal_name: None,
+        }),
+    }
+}
+
+fn member(id: &str, name: &str) -> ChatMember {
+    ChatMember {
+        id: Some(format!("m-{id}")),
+        user_id: Some(id.into()),
+        display_name: Some(name.into()),
+        principal_name: None,
+    }
+}
+
+fn message(id: &str, (uid, name): (&str, &str), at: DateTime<Utc>, html: &str) -> ChatMessage {
+    ChatMessage {
+        id: id.into(),
+        created_at: Some(at),
+        kind: Some("message".into()),
+        from: Some(user(uid, name)),
+        body: Some(MessageBody {
+            content: Some(html.into()),
+            content_type: Some("html".into()),
+        }),
+        ..ChatMessage::default()
+    }
+}
+
+/// A made-up workspace: four people, nine chats, and a conversation that
+/// shows off every kind of message the client draws.
+pub fn workspace() -> App {
+    let now = Utc::now();
+    let ago = |minutes: i64| now - Span::minutes(minutes);
+    let ada = ("u-ada", "Ada Lovelace");
+    let grace = ("u-grace", "Grace Hopper");
+    let linus = ("u-linus", "Linus Okafor");
+    let me = (ME, "Sam Rivera");
+
+    let mut react = message("m5", grace, ago(31), "<p>Shipped it 🚀 the canary is green across all three regions</p>");
+    react.reactions = vec![
+        Reaction { reaction_type: Some("like".into()), user: Some(user("u-ada", "Ada Lovelace")) },
+        Reaction { reaction_type: Some("like".into()), user: Some(user(ME, "Sam Rivera")) },
+        Reaction { reaction_type: Some("heart".into()), user: Some(user("u-linus", "Linus Okafor")) },
+    ];
+    let mut reply = message(
+        "m7",
+        linus,
+        ago(12),
+        r#"<p>Agreed. <at id="0">Sam Rivera</at> can you take the rollback plan? Notes are in <a href="https://example.com/runbook">the runbook</a>.</p>"#,
+    );
+    reply.mentions = vec![Mention {
+        id: Some(0),
+        mention_text: Some("Sam Rivera".into()),
+        mentioned: Some(user(ME, "Sam Rivera")),
+    }];
+    reply.attachments = vec![Attachment {
+        content_type: Some("messageReference".into()),
+        content: Some(
+            r#"{"messagePreview":"Do we have a rollback path if the migration stalls?","messageSender":{"user":{"displayName":"Ada Lovelace"}}}"#
+                .into(),
+        ),
+        ..Attachment::default()
+    }];
+    let mut urgent = message("m9", ada, ago(3), "<p>Heads up: the <b>cert on the edge proxy</b> expires <i>tonight</i>.</p>");
+    urgent.importance = Some("urgent".into());
+    let mut call = ChatMessage {
+        id: "m6".into(),
+        created_at: Some(ago(25)),
+        kind: Some("systemEventMessage".into()),
+        ..ChatMessage::default()
+    };
+    call.event_detail = Some(serde_json::json!({
+        "@odata.type": "#microsoft.graph.callEndedEventMessageDetail",
+        "callDuration": "PT23M4S"
+    }));
+
+    let messages = vec![
+        message("m1", ada, now - Span::hours(26), "<p>Morning all — migration dry run starts at ten.</p>"),
+        message("m2", grace, ago(48), "<p>Dry run finished. Two warnings, both cosmetic.</p>"),
+        message("m3", me, ago(46), "<p>Nice. I'll fold the fixes into the release branch :)</p>"),
+        message("m4", me, ago(45), "<pre><code>git switch release/2.4\ncargo test --workspace</code></pre>"),
+        react,
+        call,
+        message("m8", me, ago(8), "<p>On it — will post the plan here within the hour.</p>"),
+        reply,
+        urgent,
+    ];
+
+    let platform = Chat {
+        id: "c-platform".into(),
+        topic: Some("Platform Guild".into()),
+        conversation_type: Some("group".into()),
+        members: vec![member("u-ada", ada.1), member("u-grace", grace.1), member("u-linus", linus.1), member(ME, me.1)],
+        last_message: messages.last().cloned(),
+        last_updated: Some(ago(3)),
+        viewpoint: Some(Viewpoint { last_read: Some(ago(20)) }),
+    };
+    let one = |id: &str, (uid, name): (&str, &str), minutes: i64, text: &str, read: i64| Chat {
+        id: id.into(),
+        topic: None,
+        conversation_type: Some("oneOnOne".into()),
+        members: vec![member(uid, name), member(ME, me.1)],
+        last_message: Some(message(&format!("{id}-last"), (uid, name), ago(minutes), text)),
+        last_updated: Some(ago(minutes)),
+        viewpoint: Some(Viewpoint { last_read: Some(ago(read)) }),
+    };
+    let group = |id: &str, topic: &str, kind: &str, minutes: i64, from: (&str, &str), text: &str| Chat {
+        id: id.into(),
+        topic: Some(topic.into()),
+        conversation_type: Some(kind.into()),
+        members: vec![member(from.0, from.1), member(ME, me.1)],
+        last_message: Some(message(&format!("{id}-last"), from, ago(minutes), text)),
+        last_updated: Some(ago(minutes)),
+        viewpoint: Some(Viewpoint { last_read: Some(ago(minutes - 1)) }),
+    };
+
+    let chats = vec![
+        platform,
+        one("c-ada", ada, 6, "<p>can you review my PR before lunch?</p>", 30),
+        group("c-design", "Design Crit", "group", 40, grace, "<p>new mocks are up in figma</p>"),
+        one("c-linus", linus, 95, "<p>thanks, that fixed it 🙏</p>", 0),
+        group("c-standup", "Daily Standup", "meeting", 180, linus, "<p>notes posted</p>"),
+        group("c-oncall", "On-call Rotation", "group", 600, ada, "<p>swap with me next week?</p>"),
+        one("c-grace", grace, 1500, "<p>see you at the offsite</p>", 0),
+        group("c-coffee", "Coffee ☕", "group", 3000, grace, "<p>the new grinder is in</p>"),
+        group("c-infra", "Infra Budget Q3", "meeting", 9000, linus, "<p>approved</p>"),
+    ];
+
+    let mut cache = MessageCache::new();
+    cache.set_user(ME);
+    cache.set_chats(Vec::new());
+    let mut newest_first = messages;
+    newest_first.reverse();
+    cache.merge_latest(
+        "c-platform",
+        MessagePage {
+            messages: newest_first,
+            older: Some("more".into()),
+        },
+    );
+    let mut app = App::new(cache);
+    app.me = Some(ME.into());
+    app.me_name = Some(me.1.into());
+    app.live = true;
+    app.set_chats(chats);
+    app.selected = 0;
+    app.focus = Focus::Messages;
+    app.last_sync = Some(Instant::now());
+    app.divider = Some(("c-platform".into(), ago(20)));
+    app.status = "9 chats".into();
+    for (id, status) in [
+        ("u-ada", "Available"),
+        ("u-grace", "Busy"),
+        ("u-linus", "Away"),
+        (ME, "Available"),
+    ] {
+        app.presence.insert(id.into(), status.into());
+    }
+    app
+}
+
+/// Lines the demo's people say, in turn.
+const SCRIPT: &[(&str, &str, &str)] = &[
+    ("c-ada", "u-ada", "<p>PR is up — <b>small</b> one, promise 🙏</p>"),
+    ("c-platform", "u-grace", "<p>Cert renewed. Expiry is now <i>next</i> December 🎉</p>"),
+    ("c-design", "u-grace", "<p>Dark mode mocks are in. Opinions welcome!</p>"),
+    ("c-linus", "u-linus", "<p>Lunch? The ramen place has a new menu 🍜</p>"),
+    ("c-platform", "u-ada", r#"<p>Runbook updated: <a href="https://example.com/runbook">example.com/runbook</a></p>"#),
+    ("c-oncall", "u-ada", "<p>Pager was quiet overnight. Handing over clean.</p>"),
+];
+
+/// The display name of a demo person.
+fn name_of(id: &str) -> &'static str {
+    match id {
+        "u-ada" => "Ada Lovelace",
+        "u-grace" => "Grace Hopper",
+        "u-linus" => "Linus Okafor",
+        _ => "Sam Rivera",
+    }
+}
+
+/// Someone says something. Returns the updated chat list, the chat it
+/// landed in and the page that chat now starts with, newest first.
+pub fn incoming(app: &App, step: usize) -> Option<(Vec<Chat>, String, MessagePage)> {
+    let (chat_id, author, html) = SCRIPT.get(step % SCRIPT.len())?;
+    let now = Utc::now();
+    let new = message(
+        &format!("demo-{step}"),
+        (author, name_of(author)),
+        now,
+        html,
+    );
+    let mut chats = app.chats().to_vec();
+    let chat = chats.iter_mut().find(|c| c.id == *chat_id)?;
+    chat.last_message = Some(new.clone());
+    chat.last_updated = Some(now);
+
+    let mut page: Vec<ChatMessage> = app
+        .cache
+        .history(chat_id)
+        .map(|h| h.messages.iter().rev().take(20).cloned().collect())
+        .unwrap_or_default();
+    page.insert(0, new);
+    Some((
+        chats,
+        (*chat_id).to_string(),
+        MessagePage {
+            messages: page,
+            older: None,
+        },
+    ))
+}
+
+/// The message Graph would hand back for something you sent.
+pub fn sent(text: &str, step: u64) -> ChatMessage {
+    let html: String = text
+        .split('\n')
+        .map(|line| format!("<p>{}</p>", line.replace('&', "&amp;").replace('<', "&lt;")))
+        .collect();
+    message(&format!("sent-{step}"), (ME, name_of(ME)), Utc::now(), &html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_workspace_has_a_conversation_to_show() {
+        let app = workspace();
+        assert_eq!(app.chats().len(), 9);
+        assert!(app.selected_history().is_some_and(|h| h.messages.len() > 5));
+        assert_eq!(app.unread_chats(), 1);
+    }
+
+    #[test]
+    fn incoming_messages_join_the_conversation() {
+        let mut app = workspace();
+        for step in 0..SCRIPT.len() {
+            let (chats, chat_id, page) = incoming(&app, step).expect("a scripted line");
+            app.set_chats(chats);
+            assert!(app.cache.merge_latest(&chat_id, page));
+        }
+        assert!(app.unread_chats() >= 3);
+    }
+
+    #[test]
+    fn a_sent_message_is_yours() {
+        let message = sent("hi <there>", 1);
+        assert_eq!(message.author_id(), Some(ME));
+        assert_eq!(message.text(), "hi <there>");
+    }
+}

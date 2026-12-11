@@ -1,222 +1,827 @@
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+//! Drawing the whole screen.
+//!
+//! The frame is built in layers: the background, the panes, the living
+//! border on whichever pane has focus, toasts, any modal over a dimmed
+//! backdrop, then transitions, and last of all the colour-depth pass for
+//! terminals without 24-bit colour.
+
+use std::time::Instant;
+
+use chrono::Local;
 use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Position, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+};
+use cornichon::adapters::ratatui::keysheet::KeySheet;
+use cornichon::adapters::ratatui::paint::{self, gradient_text};
+use cornichon::adapters::ratatui::pane::Pane;
+use cornichon::adapters::ratatui::splash::Splash;
+use cornichon::adapters::ratatui::toast::ToastView;
+use cornichon::adapters::ratatui::transition::Transition;
+use cornichon::{Motion, Palette, ShortcutsGroup, ShortcutsItem};
+use unicode_width::UnicodeWidthStr;
 
-use crate::tui::app::{App, Focus, Overlay};
+use crate::tui::app::{App, Cue, Focus, Overlay};
+use crate::tui::fx;
+use crate::tui::messages::{self, View};
+use crate::tui::sidebar::{self, truncate};
+use crate::tui::theme;
 
-fn border(title: &str, focused: bool) -> Block<'static> {
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    Block::default()
-        .borders(Borders::ALL)
-        .border_style(border_style)
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-        ))
+/// The line under the wordmark on the opening screen.
+pub const TAGLINE: &str = "a terminal client for Microsoft Teams";
+
+/// A pane's frame: rounded, filled, with a gradient title when focused.
+pub fn pane(theme: &Palette, title: &str, focused: bool, t: f32, motion: Motion) -> Block<'static> {
+    let phase = if motion.ambient() { t * 0.15 } else { 0.0 };
+    Pane::new(theme, title).focused(focused).phase(phase).block()
 }
 
 /// Draw the whole screen.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    let chunks = Layout::default()
+    let now = Instant::now();
+    let elapsed = now.saturating_duration_since(app.last_frame);
+    app.last_frame = now;
+    app.prune();
+    let theme = app.theme;
+    let t = app.t();
+
+    frame.render_widget(
+        Block::default().style(Style::default().bg(theme.bg).fg(theme.text)),
+        area,
+    );
+
+    if let Some(opened) = app.splash {
+        let status = if app.live {
+            format!("{} chats ready", app.chats().len())
+        } else if app.chats().is_empty() {
+            "signing in and fetching your chats".to_string()
+        } else {
+            format!("{} chats from cache · syncing", app.chats().len())
+        };
+        let footer = format!("v{}  ·  any key to skip", env!("CARGO_PKG_VERSION"));
+        frame.render_widget(
+            &Splash::new("boomslang", &theme)
+                .tagline(TAGLINE)
+                .status(&status)
+                .footer(&footer)
+                .time(opened.elapsed().as_secs_f32())
+                .motion(app.motion),
+            area,
+        );
+        finish(frame, app, elapsed, area);
+        return;
+    }
+
+    let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(1),
             Constraint::Min(5),
-            Constraint::Length(3),
+            Constraint::Length(compose_height(app, area.width)),
             Constraint::Length(1),
         ])
         .split(area);
-
-    let mut rows = chunks.iter();
-    let (Some(body_area), Some(compose_area), Some(status_area)) =
-        (rows.next(), rows.next(), rows.next())
+    let (Some(&header), Some(&body), Some(&compose), Some(&status)) =
+        (rows.first(), rows.get(1), rows.get(2), rows.get(3))
     else {
         return;
     };
 
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(30), Constraint::Min(20)])
-        .split(*body_area);
+    draw_header(frame, app, header);
 
-    let mut columns = body.iter();
-    let (Some(chats_area), Some(messages_area)) = (columns.next(), columns.next()) else {
-        return;
+    // Narrow terminals show one pane at a time.
+    let narrow = body.width < 64;
+    let (chats_area, messages_area) = if narrow {
+        if app.focus == Focus::Chats {
+            (Some(body), None)
+        } else {
+            (None, Some(body))
+        }
+    } else {
+        let sidebar = (body.width * 3 / 10).clamp(28, 44);
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(sidebar), Constraint::Min(20)])
+            .split(body);
+        (columns.first().copied(), columns.get(1).copied())
     };
 
-    draw_chats(frame, app, *chats_area);
-    draw_messages(frame, app, *messages_area);
-    draw_compose(frame, app, *compose_area);
-    draw_status(frame, app, *status_area);
+    if let Some(chats) = chats_area {
+        sidebar::draw(frame, app, chats);
+    } else {
+        app.chats_area = Rect::default();
+    }
+    let mut messages_inner = None;
+    if let Some(messages) = messages_area {
+        messages_inner = Some(draw_messages(frame, app, messages));
+    } else {
+        app.messages_area = Rect::default();
+    }
+    draw_compose(frame, app, compose);
+    draw_status(frame, app, status);
 
-    match &app.overlay {
-        Overlay::None => {}
-        Overlay::Commands(menu) => {
-            let area = centered(area, 70, 40);
-            frame.render_widget(Clear, area);
-            frame.render_widget(menu, area);
-        }
-        Overlay::ChatPicker(menu) => {
-            let area = centered(area, 70, 60);
-            frame.render_widget(Clear, area);
-            frame.render_widget(menu, area);
-        }
-        Overlay::Shortcuts(modal) => {
-            let area = centered(area, 80, 70);
-            frame.render_widget(Clear, area);
-            frame.render_widget(modal, area);
+    // The living border on the focused pane.
+    let focused_area = match app.focus {
+        Focus::Chats => chats_area,
+        Focus::Messages => messages_area,
+        Focus::Compose => Some(compose),
+    };
+    if let Some(focused) = focused_area
+        && app.motion.ambient()
+    {
+        paint::flow_border(frame.buffer_mut(), focused, &theme, t, 1.0);
+    }
+
+    frame.render_widget(
+        ToastView::new(&app.toasts, &theme, Instant::now()).motion(app.motion),
+        body,
+    );
+
+    let overlay_area = draw_overlay(frame, app, area);
+
+    // Transitions, now that every area is known.
+    for cue in std::mem::take(&mut app.cues) {
+        let (transition, region) = match cue {
+            Cue::Reveal => (Transition::Reveal, Some(area)),
+            Cue::ChatSwitch => (Transition::Switch, messages_inner),
+            Cue::Overlay => (Transition::Open, overlay_area),
+            Cue::Theme => (Transition::Repaint, Some(area)),
+            Cue::Sent => (Transition::Flash, Some(compose)),
+        };
+        if let Some(region) = region {
+            transition.start(&mut app.fx, &theme, region);
         }
     }
+
+    finish(frame, app, elapsed, area);
 }
 
-/// A rectangle in the middle of `area`.
-fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
+/// Run transitions and fit the colours to the terminal.
+fn finish(frame: &mut Frame, app: &mut App, elapsed: std::time::Duration, area: Rect) {
+    if app.fx.is_running() {
+        app.fx.process_effects(elapsed.into(), frame.buffer_mut(), area);
+    }
+    paint::quantize(frame.buffer_mut(), area, app.depth);
+}
 
-    let Some(middle) = vertical.get(1) else {
-        return area;
+fn compose_height(app: &App, width: u16) -> u16 {
+    let inner = usize::from(width.saturating_sub(4)).max(1);
+    let (rows, _) = app.compose.layout(inner);
+    u16::try_from(rows.len().clamp(1, 6)).unwrap_or(1) + 2
+}
+
+fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = app.theme;
+    let t = app.t();
+    let ambient = app.motion.ambient();
+    let base = Style::default().bg(theme.bg);
+
+    let mut left = gradient_text("▓▒░ ", &theme, 0.0, None, Modifier::empty());
+    left.extend(gradient_text(
+        "BOOMSLANG",
+        &theme,
+        if ambient { t * 0.08 } else { 0.0 },
+        ambient.then_some(t),
+        Modifier::BOLD,
+    ));
+    left.extend(gradient_text(" ░▒▓", &theme, 0.5, None, Modifier::empty()));
+
+    if let Some(name) = &app.me_name {
+        let presence = app.my_presence().cloned().unwrap_or_default();
+        left.push(Span::styled("  ╱ ", base.fg(theme.line)));
+        left.push(Span::styled(
+            fx::presence_glyph(&presence),
+            base.fg(fx::presence_color(&presence, &theme)),
+        ));
+        left.push(Span::styled(format!(" {name}"), base.fg(theme.text).add_modifier(Modifier::BOLD)));
+        if !presence.is_empty() {
+            left.push(Span::styled(format!(" · {presence}"), base.fg(theme.faint)));
+        }
+    }
+
+    let mut right: Vec<Span> = Vec::new();
+    let unread = app.unread_chats();
+    if unread > 0 {
+        right.push(Span::styled(
+            format!(" ✉ {unread} unread "),
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent2)
+                .add_modifier(Modifier::BOLD),
+        ));
+        right.push(Span::styled("  ", base));
+    }
+    let syncing = !app.loading.is_empty() || app.busy;
+    let sync = match app.last_sync {
+        _ if syncing => format!("{} syncing", paint::spinner(t)),
+        Some(at) => format!("⟳ {}", fx::ago(at.elapsed().as_secs())),
+        None => "⟳ connecting".to_string(),
     };
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(*middle);
+    let sync_color = if app.error.is_some() {
+        theme.danger
+    } else if app.last_sync.is_some() {
+        theme.ok
+    } else {
+        theme.warn
+    };
+    right.push(Span::styled(sync, base.fg(sync_color)));
+    right.push(Span::styled("  ◐ ", base.fg(theme.faint)));
+    right.push(Span::styled(theme.name, base.fg(theme.muted)));
+    right.push(Span::styled("  ", base));
+    right.push(Span::styled(
+        Local::now().format("%H:%M").to_string(),
+        base.fg(theme.accent2).add_modifier(Modifier::BOLD),
+    ));
+    right.push(Span::styled(" ", base));
 
-    horizontal.get(1).copied().unwrap_or(area)
+    let left_width: usize = left.iter().map(|s| s.content.width()).sum();
+    let right_width: usize = right.iter().map(|s| s.content.width()).sum();
+    let width = usize::from(area.width);
+    let mut spans = vec![Span::styled(" ", base)];
+    spans.extend(left);
+    if left_width + right_width + 2 <= width {
+        spans.push(Span::styled(" ".repeat(width - left_width - right_width - 1), base));
+        spans.extend(right);
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(base), area);
 }
 
-fn draw_chats(frame: &mut Frame, app: &App, area: Rect) {
-    let focused = app.focus == Focus::Chats;
-    let items: Vec<ListItem> = app
-        .chats
+/// Draw the conversation. Returns the pane's inner area.
+fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
+    let theme = app.theme;
+    let t = app.t();
+    let focused = app.focus == Focus::Messages;
+    let chat = app.selected_chat().cloned();
+    let title = chat
+        .as_ref()
+        .map_or_else(|| " Messages ".to_string(), |c| format!(" {} ", app.label(c)));
+    let mut block = pane(&theme, &title, focused, t, app.motion);
+
+    if let Some(chat) = &chat {
+        let detail = match chat.conversation_type.as_deref() {
+            Some("oneOnOne") => app.chat_presence(chat).map_or_else(
+                || Line::from(Span::styled(" direct ", Style::default().fg(theme.faint))),
+                |p| {
+                    Line::from(vec![
+                        Span::styled(
+                            format!(" {} ", fx::presence_glyph(&p)),
+                            Style::default().fg(fx::presence_color(&p, &theme)),
+                        ),
+                        Span::styled(format!("{p} "), Style::default().fg(theme.muted)),
+                    ])
+                },
+            ),
+            Some("meeting") => Line::from(Span::styled(
+                format!(" ◷ meeting · {} people ", chat.members.len()),
+                Style::default().fg(theme.info),
+            )),
+            _ => Line::from(Span::styled(
+                format!(" # group · {} people ", chat.members.len()),
+                Style::default().fg(theme.faint),
+            )),
+        };
+        block = block.title(detail.right_aligned());
+    }
+
+    let inner = block.inner(area);
+    let inner = inner.inner(Margin {
+        horizontal: 1,
+        vertical: 0,
+    });
+    app.messages_area = area;
+
+    let glow: std::collections::HashMap<String, f32> = app
+        .fresh
+        .keys()
+        .map(|id| (id.clone(), app.glow(id)))
+        .collect();
+    let chat_id = chat.as_ref().map(|c| c.id.clone());
+    let outbox: Vec<(&str, f32)> = app
+        .outbox
         .iter()
-        .map(|chat| {
-            let marker = if chat.conversation_type.as_deref() == Some("group") {
-                "#"
-            } else {
-                "@"
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("{marker} "), Style::default().fg(Color::DarkGray)),
-                Span::raw(chat.label()),
-            ]))
-        })
+        .filter(|o| Some(&o.chat_id) == chat_id.as_ref())
+        .map(|o| (o.text.as_str(), o.queued.elapsed().as_secs_f32()))
+        .collect();
+    let divider = app
+        .divider
+        .as_ref()
+        .filter(|(id, _)| Some(id) == chat_id.as_ref())
+        .map(|(_, at)| *at);
+    let loading_older = chat_id
+        .as_ref()
+        .is_some_and(|id| app.loading_older.contains(id));
+    let view = View {
+        history: app.selected_history(),
+        me: app.me.as_deref(),
+        theme: &theme,
+        width: usize::from(inner.width),
+        height: usize::from(inner.height),
+        density: app.density,
+        motion: app.motion,
+        loading: app.selected_is_loading() || (chat.is_some() && app.selected_history().is_none()),
+        loading_older,
+        divider,
+        outbox,
+        glow: &glow,
+        t,
+    };
+    let rendered = messages::render(&view);
+
+    // Anchored to the newest message; `scroll` counts rows up from it.
+    let total = rendered.lines.len();
+    let height = usize::from(inner.height);
+    app.page_rows = height;
+    app.max_scroll = total.saturating_sub(height);
+    app.scroll = app.scroll.min(app.max_scroll);
+    let end = total.saturating_sub(app.scroll);
+    let start = end.saturating_sub(height);
+    app.links = rendered
+        .links
+        .iter()
+        .filter(|(row, _)| (start..end).contains(row))
+        .map(|(_, href)| href.clone())
         .collect();
 
-    let list = List::new(items).block(border("Chats", focused)).highlight_style(
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    );
+    // Short conversations sit at the bottom, the way chats read.
+    let shown = end - start;
+    let top_pad = height.saturating_sub(shown);
+    let mut lines: Vec<Line> = vec![Line::default(); top_pad];
+    lines.extend(rendered.lines.into_iter().skip(start).take(shown));
 
-    let mut state = ListState::default();
-    if !app.chats.is_empty() {
-        state.select(Some(app.selected));
+    if app.scroll > 0 {
+        let label = if app.new_below > 0 {
+            format!(" ↓ {} new · End ", app.new_below)
+        } else {
+            format!(" ↓ {} more · End ", app.scroll)
+        };
+        let style = if app.new_below > 0 {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.warn)
+        };
+        block = block.title_bottom(Line::from(Span::styled(label, style)).centered());
     }
-    frame.render_stateful_widget(list, area, &mut state);
+
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines), inner);
+
+    if total > height {
+        let mut state = ScrollbarState::new(app.max_scroll).position(app.max_scroll - app.scroll);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some("│"))
+                .thumb_symbol("┃")
+                .track_style(Style::default().fg(theme.line))
+                .thumb_style(Style::default().fg(theme.accent)),
+            area.inner(Margin {
+                vertical: 1,
+                horizontal: 0,
+            }),
+            &mut state,
+        );
+    }
+    inner
 }
 
-fn draw_messages(frame: &mut Frame, app: &App, area: Rect) {
-    let focused = app.focus == Focus::Messages;
-    let title = app.selected_chat().map_or_else(
-        || "Messages".to_string(),
-        |c| {
-            format!(
-                "{} — {}",
-                c.label(),
-                c.conversation_type.clone().unwrap_or_default()
-            )
-        },
-    );
-
-    let mut lines: Vec<Line> = Vec::new();
-    if app.messages.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "no messages yet",
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    // Newest at the bottom, the way a chat reads.
-    for message in app.messages.iter().rev() {
-        let who = message.author();
-        let when = message
-            .created_at
-            .map_or_else(String::new, |t| t.format("%H:%M").to_string());
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{who} "),
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!("{when} "), Style::default().fg(Color::DarkGray)),
-            Span::raw(message.text()),
-        ]));
-    }
-
-    let paragraph = Paragraph::new(lines)
-        .block(border(&title, focused))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
-}
-
-fn draw_compose(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
+    let t = app.t();
     let focused = app.focus == Focus::Compose;
-    let paragraph = Paragraph::new(app.compose.as_str())
-        .block(border("Compose (Enter sends, Esc leaves)", focused))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
+    let target = app.selected_chat().map(|c| app.label(c));
+    let title = match &target {
+        Some(name) => format!(" ✎ Message {} ", truncate(name, 40)),
+        None => " ✎ Message ".to_string(),
+    };
+    let mut block = pane(&theme, &title, focused, t, app.motion);
+    if focused {
+        block = block.title_bottom(
+            Line::from(Span::styled(
+                " ⏎ send · ⌥⏎ newline · :emoji: · Esc back ",
+                Style::default().fg(theme.faint),
+            ))
+            .right_aligned(),
+        );
+    }
+    let count = app.compose.text().chars().count();
+    if count > 0 {
+        block = block.title(
+            Line::from(Span::styled(format!(" {count} "), Style::default().fg(theme.faint)))
+                .right_aligned(),
+        );
+    }
+    let inner = block.inner(area).inner(Margin {
+        horizontal: 1,
+        vertical: 0,
+    });
+    app.compose_area = area;
+    frame.render_widget(block, area);
+
+    let width = usize::from(inner.width).max(1);
+    let (rows, (cursor_row, cursor_col)) = app.compose.layout(width);
+    let visible = usize::from(inner.height).max(1);
+    let skip = (cursor_row + 1).saturating_sub(visible);
+
+    if app.compose.text().is_empty() {
+        let hint = match (&target, focused) {
+            (Some(name), true) => format!("Write to {name}…"),
+            (Some(_), false) => "Press i or Enter to write".to_string(),
+            (None, _) => "Pick a chat to start writing".to_string(),
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                truncate(&hint, width),
+                Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC),
+            )),
+            inner,
+        );
+    } else {
+        let lines: Vec<Line> = rows
+            .iter()
+            .skip(skip)
+            .take(visible)
+            .map(|r| Line::from(Span::styled(r.clone(), Style::default().fg(theme.text))))
+            .collect();
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
+
+    if focused && !app.overlay_is_open() && app.splash.is_none() {
+        let x = inner.x + u16::try_from(cursor_col).unwrap_or(0);
+        let y = inner.y + u16::try_from(cursor_row - skip).unwrap_or(0);
+        frame.set_cursor_position(Position::new(x.min(inner.right()), y.min(inner.bottom())));
+    }
 }
 
-fn draw_status(frame: &mut Frame, app: &mut App, area: Rect) {
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(3), Constraint::Min(20)])
-        .split(area);
+fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = app.theme;
+    let t = app.t();
+    let mode = if app.filter_editing {
+        "SEARCH"
+    } else if app.overlay_is_open() {
+        "MENU"
+    } else {
+        app.focus.label()
+    };
+    let pill_bg = if app.motion.ambient() {
+        theme.cycle_at(t * 0.05)
+    } else {
+        theme.accent
+    };
+    let mut spans = paint::mode_pill(mode, pill_bg, theme.bg);
 
-    let mut iter = columns.iter();
-    let (Some(spinner_area), Some(text_area)) = (iter.next(), iter.next()) else {
-        return;
+    let hints: &[(&str, &str)] = if app.filter_editing {
+        &[("type", "search"), ("⏎", "done"), ("Esc", "clear")]
+    } else {
+        match app.focus {
+            Focus::Chats => &[
+                ("↑↓", "move"),
+                ("⏎", "write"),
+                ("f", "search"),
+                ("n", "next unread"),
+                ("T", "theme"),
+                ("/", "commands"),
+                ("?", "help"),
+            ],
+            Focus::Messages => &[
+                ("PgUp", "older"),
+                ("End", "latest"),
+                ("o", "open link"),
+                ("i", "write"),
+                ("z", "density"),
+                ("?", "help"),
+            ],
+            Focus::Compose => &[
+                ("⏎", "send"),
+                ("⌥⏎", "newline"),
+                ("^W", "word"),
+                ("^U", "clear"),
+                ("Esc", "back"),
+            ],
+        }
     };
 
-    if app.busy {
-        app.spinner.advance(std::time::Duration::from_millis(80));
-        frame.render_widget(&app.spinner, *spinner_area);
-    }
-
-    let mut spans = Vec::new();
+    // What is happening, on the right.
+    let mut right: Vec<Span> = Vec::new();
     if let Some(err) = &app.error {
-        spans.push(Span::styled(
-            format!("{err}  "),
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        right.push(Span::styled(
+            format!("✖ {} ", truncate(err, 60)),
+            Style::default().fg(theme.danger).add_modifier(Modifier::BOLD),
         ));
-    }
-    spans.push(Span::raw(app.status.clone()));
-    if let Some(presence) = app.selected_presence() {
-        spans.push(Span::styled(
-            format!("  ·  {presence}"),
-            Style::default().fg(Color::Green),
+    } else if app.busy {
+        right.push(Span::styled(
+            format!("{} {} ", paint::spinner(t), app.status),
+            Style::default().fg(theme.accent),
         ));
+    } else {
+        right.push(Span::styled(format!("{} ", app.status), Style::default().fg(theme.faint)));
     }
-    spans.push(Span::styled(
-        "  ·  ? help  / commands  q quit",
-        Style::default().fg(Color::DarkGray),
-    ));
+    let right_width: usize = right.iter().map(|s| s.content.width()).sum();
+    let width = usize::from(area.width);
 
-    frame.render_widget(Paragraph::new(Line::from(spans)), *text_area);
+    let mut used: usize = spans.iter().map(|s| s.content.width()).sum();
+    for (key, what) in hints {
+        let cap = paint::keycap(key, what, &theme);
+        let w: usize = cap.iter().map(|s| s.content.width()).sum();
+        if used + w + right_width + 1 > width {
+            break;
+        }
+        used += w;
+        spans.extend(cap);
+    }
+    if used + right_width < width {
+        spans.push(Span::raw(" ".repeat(width - used - right_width)));
+        spans.extend(right);
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.bg)),
+        area,
+    );
+}
+
+/// The keyboard reference, as groups the key sheet lays out.
+fn help_groups() -> Vec<ShortcutsGroup> {
+    let group = |id: &str, label: &str, keys: &[(&str, &str)]| {
+        ShortcutsGroup::new(
+            id,
+            label,
+            keys.iter()
+                .map(|(key, what)| ShortcutsItem::new(*what, *key))
+                .collect(),
+        )
+    };
+    vec![
+        group(
+            "everywhere",
+            "Everywhere",
+            &[
+                ("Tab ⇧Tab", "next / previous pane"),
+                ("^P", "jump to a chat"),
+                ("/", "command palette"),
+                ("T", "next theme"),
+                ("E", "cycle motion level"),
+                ("z", "cozy / compact"),
+                ("r", "refresh now"),
+                ("q  ^C", "quit"),
+            ],
+        ),
+        group(
+            "chats",
+            "Chats",
+            &[
+                ("↑↓  j k", "move"),
+                ("g G", "first / last"),
+                ("f", "search chats"),
+                ("n", "next unread"),
+                ("⏎  i", "write a message"),
+            ],
+        ),
+        group(
+            "messages",
+            "Messages",
+            &[
+                ("PgUp PgDn", "page (also wheel)"),
+                ("↑↓  j k", "line"),
+                ("Home End", "oldest / newest"),
+                ("o", "open the newest link"),
+            ],
+        ),
+        group(
+            "writing",
+            "Writing",
+            &[
+                ("⏎", "send"),
+                ("⌥⏎ ⇧⏎", "new line"),
+                ("← → ⌥← ⌥→", "move by letter / word"),
+                ("^W  ^U", "delete word / clear"),
+                (":name:", "emoji, e.g. :rocket: :+1:"),
+            ],
+        ),
+    ]
+}
+
+/// Draw the open modal, if any, over a dimmed backdrop. Returns its area.
+fn draw_overlay(frame: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
+    let theme = app.theme;
+    if !app.overlay_is_open() {
+        return None;
+    }
+    paint::dim_area(frame.buffer_mut(), area, theme.bg, 0.6);
+    let box_area = match &app.overlay {
+        Overlay::None => return None,
+        Overlay::Commands(menu) => {
+            let area = centered(area, 64, 16);
+            frame.render_widget(Clear, area);
+            frame.render_widget(Block::default().style(Style::default().bg(theme.panel)), area);
+            frame.render_widget(menu, area);
+            area
+        }
+        Overlay::ChatPicker(menu) => {
+            let area = centered(area, 70, 24);
+            frame.render_widget(Clear, area);
+            frame.render_widget(Block::default().style(Style::default().bg(theme.panel)), area);
+            frame.render_widget(menu, area);
+            area
+        }
+        Overlay::Help => draw_help(frame, app, area),
+    };
+    if app.motion.ambient() {
+        paint::flow_border(frame.buffer_mut(), box_area, &theme, app.t(), 1.0);
+    }
+    Some(box_area)
+}
+
+fn draw_help(frame: &mut Frame, app: &App, area: Rect) -> Rect {
+    let theme = app.theme;
+    let mut themes = vec![Span::styled("themes  ", Style::default().fg(theme.faint))];
+    for (i, t) in theme::THEMES.iter().enumerate() {
+        if i > 0 {
+            themes.push(Span::styled(" · ", Style::default().fg(theme.line)));
+        }
+        let style = if t.name == theme.name {
+            Style::default()
+                .fg(t.accent)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            Style::default().fg(t.accent)
+        };
+        themes.push(Span::styled(t.name, style));
+    }
+    let groups = help_groups();
+    let phase = if app.motion.ambient() { app.t() * 0.15 } else { 0.0 };
+    let sheet = KeySheet::new(&groups, &theme)
+        .title("boomslang · keys")
+        .footer(Line::from(themes))
+        .phase(phase);
+    let box_area = centered(area, 88, sheet.height());
+    frame.render_widget(&sheet, box_area);
+    box_area
+}
+
+/// A box of at most `width` × `height` in the middle of `area`.
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width.saturating_sub(2));
+    let h = height.min(area.height.saturating_sub(2));
+    Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+    use crate::api::chats::{Chat, ChatMessage, IdentitySet, MessageBody, MessagePage, User};
+    use crate::cache::MessageCache;
+    use cornichon::{ColorDepth, Density, ToastKind};
+
+    fn message(id: &str, author: &str, minute: u32, text: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            created_at: chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 9, 20, minute, 0)
+                .single(),
+            kind: Some("message".into()),
+            from: Some(IdentitySet {
+                user: Some(User {
+                    id: Some(author.into()),
+                    display_name: Some(author.into()),
+                    principal_name: None,
+                }),
+            }),
+            body: Some(MessageBody {
+                content: Some(text.into()),
+                content_type: Some("html".into()),
+            }),
+            ..ChatMessage::default()
+        }
+    }
+
+    fn app() -> App {
+        let mut cache = MessageCache::new();
+        cache.set_chats(vec![
+            Chat {
+                id: "c".into(),
+                topic: Some("Chaos".into()),
+                conversation_type: Some("group".into()),
+                ..Chat::default()
+            },
+            Chat {
+                id: "d".into(),
+                topic: Some("Marketing Folks".into()),
+                ..Chat::default()
+            },
+        ]);
+        cache.merge_latest(
+            "c",
+            MessagePage {
+                messages: vec![
+                    message("2", "Nick Campbell", 8, "<p>on it</p>"),
+                    message("1", "Steven Baker", 7, "<p>can you look at the <b>IP</b>?</p>"),
+                ],
+                older: None,
+            },
+        );
+        let mut app = App::new(cache);
+        app.me = Some("Nick Campbell".into());
+        app.me_name = Some("Nick Campbell".into());
+        app.live = true;
+        app
+    }
+
+    fn screen(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal.draw(|f| draw(f, app)).expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer.cell((x, y)).map_or(" ", |c| c.symbol()).to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_whole_screen_draws_in_every_theme_and_mode() {
+        for theme in theme::THEMES {
+            for motion in [Motion::Full, Motion::Reduced, Motion::Off] {
+                for density in [Density::Cozy, Density::Compact] {
+                    for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+                        let mut a = app();
+                        a.theme = theme;
+                        a.motion = motion;
+                        a.density = density;
+                        a.depth = depth;
+                        for (w, h) in [(120, 40), (60, 20), (20, 8)] {
+                            let _ = screen(&mut a, w, h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_conversation_and_chrome_are_on_screen() {
+        let mut a = app();
+        a.motion = Motion::Off;
+        let text = screen(&mut a, 120, 32);
+        assert!(text.contains("BOOMSLANG"), "{text}");
+        assert!(text.contains("Chaos"), "{text}");
+        assert!(text.contains("Steven Baker"), "{text}");
+        assert!(text.contains("on it"), "{text}");
+        assert!(text.contains("CHATS"), "{text}");
+    }
+
+    #[test]
+    fn overlays_and_toasts_draw() {
+        let mut a = app();
+        a.motion = Motion::Off;
+        a.overlay = Overlay::Help;
+        a.toast(ToastKind::Message, "Steven Baker · Chaos", "can you look?");
+        let text = screen(&mut a, 120, 40);
+        assert!(text.contains("keys"), "{text}");
+        assert!(text.contains("next unread"), "{text}");
+    }
+
+    #[test]
+    fn the_splash_comes_first() {
+        let mut a = app();
+        a.motion = Motion::Reduced;
+        a.open_splash();
+        let text = screen(&mut a, 120, 40);
+        // The wordmark is still decrypting at this instant; the status
+        // line is there from the first frame.
+        assert!(text.contains("chats ready"), "{text}");
+        assert!(a.splash.is_some());
+    }
+
+    #[test]
+    fn transitions_run_and_finish() {
+        let mut a = app();
+        a.motion = Motion::Reduced;
+        a.cue(Cue::Reveal);
+        a.cue(Cue::Theme);
+        let _ = screen(&mut a, 100, 30);
+        assert!(a.fx.is_running());
+        a.last_frame = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(5))
+            .unwrap_or_else(Instant::now);
+        let _ = screen(&mut a, 100, 30);
+        let _ = screen(&mut a, 100, 30);
+        assert!(!a.fx.is_running());
+    }
 }

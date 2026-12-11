@@ -2,18 +2,12 @@
 
 A terminal UI Microsoft Teams client, in Rust.
 
-```asciidoc
-┌ Chats ────────────┐┌ Messages ──────────────────────────────┐
-│ @ Ada Lovelace    ││  Ada Lovelace  09:14                  │
-│ @ Grace Hopper    ││  the compiler is a lie, the hardware  │
-│ # Design          ││  is the truth                        │
-│                   ││  Ada Lovelace  09:15                  │
-│                   ││  agreed. shipping it now.              │
-└───────────────────┘└────────────────────────────────────────┘
-┌ Compose (Enter sends, Esc leaves) ──────────────────────────────┐
-│ >                                                              │
-└──────────────────────────────────────────────────────────────────┘
- 2 chats · Available (Available) · ? help  / commands  q quit
+![boomslang, in its own theme](docs/screenshots/boomslang.svg)
+
+Try it without an account — nothing is fetched and everyone in it is made up:
+
+```bash
+cargo run --release -- demo
 ```
 
 ## What it is
@@ -25,6 +19,54 @@ and call signalling — in the terminal.
 - **Chat** — list chats, read messages, send messages, via Microsoft Graph.
 - **Presence** — who is in the chat and what they are doing.
 - **Calls** — create, answer, mute, unmute and hang up a call.
+
+## The interface
+
+| | |
+| --- | --- |
+| ![splash](docs/screenshots/splash.svg) | ![synthwave](docs/screenshots/synthwave.svg) |
+| ![aurora help](docs/screenshots/help.svg) | ![daylight](docs/screenshots/daylight.svg) |
+
+- **Bubbles.** Other people's messages sit on the left under a round
+  avatar, yours on the right. A run of messages from one person shares one
+  bubble, tinted with their colour, with corners rounded off in quadrant
+  blocks. `z` flattens them (compact density).
+- **Rich text.** Bold, italic, strikethrough, inline and block code,
+  quotes, lists, links (underlined; `o` opens the newest one on screen),
+  `@mentions`, and Teams' `<emoji>` tags — all kept when a line wraps.
+- **Everything a message carries.** Quoted replies, reaction chips with
+  counts (yours highlighted), files, edits (`✎`), `‼ URGENT` and
+  `! important`, an `@you` badge and tinted bubble when you are mentioned,
+  and system events — calls with their length, people joining, renames,
+  pins — as centred pills.
+- **Where you left off.** Unread counts from Teams' own read marker, a
+  `NEW` rule at the first unread message, day rules, and `n` to jump to
+  the next unread chat. The window title carries the unread count.
+- **Live.** New messages glow as they land. Scrolled up, a pill counts
+  what arrived below. Messages you send show at once with a spinner and are
+  handed back to the compose box if Graph refuses them.
+- **Notifications.** Toasts slide in for messages in other chats; with the
+  window in the background, a desktop notification goes out through the
+  terminal (OSC 9 — iTerm2, WezTerm, Ghostty, kitty, Windows Terminal; tmux
+  is passed through).
+- **Motion.** An opening screen where the wordmark decrypts out of glyph
+  rain and a snake crosses underneath; a gradient that flows round the
+  focused pane; shimmer on the wordmark; skeleton loaders; and transitions
+  from [tachyonfx](https://github.com/ratatui/tachyonfx) on reveal, chat
+  switches, menus, theme changes and sends. `E` cycles full → reduced
+  (transitions only) → off.
+- **Six themes.** `boomslang`, `synthwave`, `aurora`, `ember`, `daylight`
+  (light) and `mono`. `T` cycles them. Written in 24-bit colour and mapped
+  onto the 256-colour palette for terminals without it, Apple's Terminal
+  included. `NO_COLOR` selects `mono`.
+- **Search and compose.** `f` filters chats by name or member as you type.
+  The editor has a real cursor, word motions, multi-line messages
+  (`⌥⏎`/`⇧⏎`), bracketed paste and `:shortcode:` emoji.
+- **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
+  focus panes. Narrow terminals show one pane at a time.
+
+The screenshots are rendered by `cargo run --example screenshots`, from the
+same demo workspace, so they always match the code.
 
 The protocol behind it was recovered from the Microsoft Teams macOS app. That
 recovered material is not part of this repository. The Teams-native surface
@@ -40,7 +82,12 @@ calls — is not implemented yet; Graph is what boomslang calls.
 
 ## Build
 
+boomslang's interface is built on
+[cornichon](https://github.com/greysquirr3l/cornichon), which it takes from a
+checkout beside this one until a cornichon release carries the toolkit:
+
 ```bash
+git clone https://github.com/greysquirr3l/cornichon ../cornichon
 cargo build --release
 ./target/release/boomslang --help
 ```
@@ -99,6 +146,7 @@ The config lives at `~/.config/boomslang/config.toml`:
 client_id = "00000000-0000-0000-0000-000000000000"   # your app registration
 tenant = "common"                                    # or a tenant id
 scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.Read", "ChatMessage.Send", "Presence.Read.All"]
+client_secret = "…only for the call paths…"          # optional
 
 [graph]
 base = "https://graph.microsoft.com/v1.0"
@@ -106,7 +154,34 @@ base = "https://graph.microsoft.com/v1.0"
 [ui]
 poll_seconds = 5
 page_size = 50
+cache = true          # keep loaded chats and messages on disk
+theme = "boomslang"   # synthwave, aurora, ember, daylight, mono
+motion = "full"       # reduced = transitions only; off = nothing moves
+density = "cozy"      # compact = flat bubbles, one-line chat rows
+color = "auto"        # truecolor or 256 to override detection
+notify = true         # desktop notifications when the window is behind
+splash = true         # the opening animation
 ```
+
+With `cache = true` (the default), the chat list and the newest 200
+messages of each chat you have opened are written to the platform cache
+directory (`~/Library/Caches/boomslang/messages.json` on macOS,
+`~/.cache/boomslang/messages.json` on Linux), owner-only. The UI opens with
+them and switching chats is instant; Graph catches up in the background.
+The file holds message text, so set `cache = false` if that is not
+acceptable on this machine. `/logout` deletes it.
+
+More than one directory is searched, and the first one that holds a
+config wins:
+
+1. `$XDG_CONFIG_HOME/boomslang`, when `XDG_CONFIG_HOME` is set
+2. `~/.config/boomslang`
+3. the platform's own directory — `~/Library/Application Support/boomslang`
+   on macOS, `%APPDATA%\boomslang` on Windows
+
+A new config is written to the first of those; one that was left at any
+of them is found. `boomslang config` prints the file it settled on,
+and the session file that goes with it.
 
 The client secret is only needed for the call paths, which use the
 client-credentials grant. It is wrapped so it never reaches a log line, but
@@ -122,6 +197,7 @@ boomslang messages <chat-id>  # print a chat's messages
 boomslang send <chat-id> "hi"
 boomslang presence <user-id> [<user-id>…]
 boomslang                     # the TUI
+boomslang demo                # the TUI, offline, with a made-up workspace
 ```
 
 The first run asks you to sign in:
@@ -192,21 +268,29 @@ src/
 
 ### Keys
 
+`?` shows all of these in the app.
+
 | Key | Does |
 | --- | --- |
-| `Tab` | next pane |
-| `↑` `↓` | move through chats |
-| `Enter` | jump to compose, or send |
-| `Esc` | leave compose |
+| `Tab` `⇧Tab` | next / previous pane |
+| `↑` `↓` `j` `k` | move through chats, or scroll a line in messages |
+| `g` `G` `Home` `End` | first / last chat, or oldest / newest message |
+| `PgUp` `PgDn`, wheel | scroll messages; past the top loads older history |
+| `Enter` `i` | write; `Enter` sends, `⌥⏎` / `⇧⏎` / `^J` adds a line |
+| `^W` `^U` `⌥←` `⌥→` | delete word, clear, move by word |
+| `f` `^F` | search chats |
+| `n` | next unread chat |
+| `o` | open the newest link on screen |
+| `T` `E` `z` | theme, motion, density |
 | `r` | reload |
-| `/` | command palette — `/refresh`, `/open <id>`, `/call <id>`, `/logout`, `/quit` |
-| `Ctrl+P` | jump to a chat |
-| `?` | keyboard shortcuts |
-| `q` | quit |
+| `/` | command palette — themes, motion, density, `/open <id>`, `/call <id>`, `/logout`, `/quit` |
+| `^P` | jump to a chat |
+| `q` `^C` | quit |
 
-The palette, the chat picker, the shortcut sheet and the spinner come from
-[cornichon](https://github.com/greysquirr3l/cornichon), a small ratatui widget
-library for exactly these patterns.
+The look — palettes, motion, the splash, bubbles, rich text, the editor,
+toasts, the key sheet, transitions — and the palette and chat picker all come
+from [cornichon](https://github.com/greysquirr3l/cornichon). What is left in
+boomslang is what is about Teams.
 
 ## Calls, honestly
 
@@ -246,7 +330,15 @@ src/
   auth/          the token layer (see above)
   api/           Graph client: chats, presence, calls
   teams/         the client façade — the token clients and the API surface
-  tui/           ratatui state and rendering
+  cache.rs       the local copy of chats and messages
+  tui/
+    app.rs       state: selection, scroll, unread, toasts, outbox
+    ui.rs        the frame: header, panes, status bar, modals
+    messages.rs  a Teams conversation as cornichon bubbles
+    sidebar.rs   the chat cards and search
+    theme.rs     boomslang's palettes, from cornichon's
+    fx.rs        presence and chat-list times
+    demo.rs      the made-up workspace behind `boomslang demo`
   cornichon_menu.rs  the cornichon widgets, in one place
 ```
 

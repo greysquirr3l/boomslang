@@ -324,6 +324,11 @@ pub fn open_in_browser(url: &str) -> bool {
         command.arg("/C").arg("start").arg("");
     }
     command.arg(url);
+    // Whatever the launcher prints would land on top of the terminal UI.
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
 
     command.spawn().is_ok()
 }

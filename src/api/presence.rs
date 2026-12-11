@@ -23,6 +23,7 @@ impl UserPresence {
     /// A short label for the status bar.
     pub fn label(&self) -> String {
         match (self.availability.as_deref(), self.activity.as_deref()) {
+            (Some(a), Some(activity)) if a.eq_ignore_ascii_case(activity) => a.to_string(),
             (Some(a), Some(activity)) => format!("{a} ({activity})"),
             (Some(a), None) => a.to_string(),
             (None, Some(activity)) => activity.to_string(),
@@ -66,5 +67,25 @@ impl<'a> Presence<'a> {
             .post("/communications/getPresencesByUserId", &body)
             .await?;
         Ok(resp.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn presence(availability: &str, activity: &str) -> UserPresence {
+        UserPresence {
+            id: None,
+            availability: Some(availability.into()),
+            activity: Some(activity.into()),
+            out_of_office_settings: None,
+        }
+    }
+
+    #[test]
+    fn an_activity_that_repeats_the_availability_is_said_once() {
+        assert_eq!(presence("Available", "Available").label(), "Available");
+        assert_eq!(presence("Busy", "InACall").label(), "Busy (InACall)");
     }
 }

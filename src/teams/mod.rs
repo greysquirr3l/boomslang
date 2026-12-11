@@ -1,7 +1,8 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::api::calls::{Call, Calls};
-use crate::api::chats::{Chat, ChatMessage, Chats};
+use crate::api::chats::{Chat, ChatMessage, Chats, MessagePage, Profile};
 use crate::api::graph::GraphClient;
 use crate::api::presence::{Presence, UserPresence};
 use crate::auth::app_token::AppTokenSource;
@@ -34,6 +35,10 @@ pub struct TeamsClient {
     graph: GraphClient,
     app_graph: GraphClient,
     identity: TokenIdentity,
+    /// Whether Graph accepts expanding the last-message preview alongside
+    /// the members. Cleared the first time it refuses, so the refusal is
+    /// paid for once per session.
+    previews: AtomicBool,
 }
 
 impl TeamsClient {
@@ -121,6 +126,7 @@ impl TeamsClient {
             graph,
             app_graph,
             identity,
+            previews: AtomicBool::new(true),
         })
     }
 
@@ -221,19 +227,50 @@ impl TeamsClient {
     /// Returns [`Error::Auth`] when nobody is signed in, and
     /// [`Error::Api`] when Graph refuses.
     pub async fn chats(&self) -> Result<Vec<Chat>> {
-        Chats::new(&self.graph, self.config.ui.page_size).list().await
+        let chats = Chats::new(&self.graph, self.config.ui.page_size);
+        if self.previews.load(Ordering::Relaxed) {
+            match chats.list(true).await {
+                Err(Error::Api { status: 400, .. }) => {
+                    self.previews.store(false, Ordering::Relaxed);
+                }
+                other => return other,
+            }
+        }
+        chats.list(false).await
     }
 
-    /// The messages in a chat.
+    /// The newest page of messages in a chat, newest first.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Auth`] when nobody is signed in, and
     /// [`Error::Api`] when Graph refuses.
-    pub async fn messages(&self, chat_id: &str) -> Result<Vec<ChatMessage>> {
+    pub async fn messages(&self, chat_id: &str) -> Result<MessagePage> {
         Chats::new(&self.graph, self.config.ui.page_size)
             .messages(chat_id)
             .await
+    }
+
+    /// The page of older messages a previous page linked to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses or the link has expired.
+    pub async fn older_messages(&self, link: &str) -> Result<MessagePage> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .page(link)
+            .await
+    }
+
+    /// The signed-in person.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses.
+    pub async fn me(&self) -> Result<Profile> {
+        self.graph.get("/me?$select=id,displayName").await
     }
 
     /// Sends a message to a chat.

@@ -2,67 +2,84 @@
 //!
 //! cornichon is a widget library, not a framework: the menus here are
 //! plain state machines the event loop drives, and the rendering stays
-//! stock ratatui.
+//! stock ratatui. Each menu is built in the active palette.
 
 use cornichon::domain::{MenuItem, Result};
-use cornichon::prelude::{SelectMenu, ShortcutsGroup, ShortcutsItem, ShortcutsModal, SlashMenu};
+use cornichon::prelude::{SelectMenu, SlashMenu};
 
 use crate::api::chats::Chat;
+use cornichon::Palette;
+
+use crate::tui::theme::THEMES;
 
 /// The slash-command palette.
-pub fn command_menu() -> Result<SlashMenu> {
-    let items: Vec<MenuItem> = [
+pub fn command_menu(theme: &Palette) -> Result<SlashMenu> {
+    let mut entries: Vec<(String, String)> = [
         ("/refresh", "Reload chats, messages and presence"),
+        ("/unread", "Jump to the next chat with unread messages"),
+        ("/search", "Search the chat list"),
+        ("/density", "Switch between cozy and compact"),
+        ("/motion full", "Every animation, including ambient ones"),
+        ("/motion reduced", "Transitions only; nothing moves while idle"),
+        ("/motion off", "No animation at all"),
         ("/open <chat-id>", "Open a chat by id"),
         ("/call <user-id>", "Place a call to a user"),
-        ("/logout", "Forget the cached token"),
+        ("/help", "Every key, on one sheet"),
+        ("/logout", "Forget the cached token and messages"),
         ("/quit", "Leave boomslang"),
     ]
     .iter()
-    .filter_map(|(name, description)| MenuItem::try_from((*name, *description)).ok())
+    .map(|(n, d)| ((*n).to_string(), (*d).to_string()))
     .collect();
+    for t in THEMES {
+        entries.insert(
+            entries.len() - 4,
+            (format!("/theme {}", t.name), format!("Theme — {}", t.tagline)),
+        );
+    }
+    let items: Vec<MenuItem> = entries
+        .iter()
+        .filter_map(|(name, description)| MenuItem::try_from((name.as_str(), description.as_str())).ok())
+        .collect();
 
-    SlashMenu::builder().items(items).query("/").build()
+    SlashMenu::builder()
+        .items(items)
+        .query("/")
+        .theme(theme.menu_theme())
+        .build()
 }
 
 /// The chat picker, built from the chats currently loaded.
-pub fn chat_picker(chats: &[Chat]) -> Result<SelectMenu> {
+pub fn chat_picker(chats: &[Chat], me: Option<&str>, theme: &Palette) -> Result<SelectMenu> {
     let items: Vec<MenuItem> = chats
         .iter()
-        .filter_map(|chat| MenuItem::try_from((chat.label(), chat.id.clone())).ok())
+        .filter_map(|chat| MenuItem::try_from((chat.label_for(me), chat.id.clone())).ok())
         .collect();
 
     SelectMenu::builder()
         .items(items)
         .title("Jump to chat")
+        .theme(theme.menu_theme())
         .build()
 }
 
-/// The keyboard shortcut sheet.
-pub fn shortcut_sheet() -> Result<ShortcutsModal> {
-    let groups = vec![
-        ShortcutsGroup::new(
-            "global",
-            "Global",
-            vec![
-                ShortcutsItem::new("Quit", "q / Ctrl+C"),
-                ShortcutsItem::new("Command palette", "/"),
-                ShortcutsItem::new("Jump to chat", "Ctrl+P"),
-                ShortcutsItem::new("This sheet", "?"),
-                ShortcutsItem::new("Reload", "r"),
-            ],
-        ),
-        ShortcutsGroup::new(
-            "panes",
-            "Panes",
-            vec![
-                ShortcutsItem::new("Next pane", "Tab"),
-                ShortcutsItem::new("Move selection", "Up / Down"),
-                ShortcutsItem::new("Compose", "Enter"),
-                ShortcutsItem::new("Leave compose", "Esc"),
-            ],
-        ),
-    ];
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    ShortcutsModal::builder().groups(groups).build()
+    #[test]
+    fn the_palette_lists_every_theme() {
+        let menu = command_menu(&crate::tui::theme::BOOMSLANG);
+        assert!(menu.is_ok());
+    }
+
+    #[test]
+    fn the_picker_builds_for_real_chats() {
+        let chats = vec![Chat {
+            id: "c1".into(),
+            topic: Some("Design".into()),
+            ..Chat::default()
+        }];
+        assert!(chat_picker(&chats, None, &crate::tui::theme::BOOMSLANG).is_ok());
+    }
 }

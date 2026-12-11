@@ -5,7 +5,7 @@ use crate::api::graph::{GraphClient, Page};
 use crate::error::Result;
 
 /// A chat (one-to-one or group) as Graph models it.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Chat {
     pub id: String,
@@ -16,15 +16,35 @@ pub struct Chat {
     pub conversation_type: Option<String>,
     #[serde(default)]
     pub members: Vec<ChatMember>,
-    #[serde(default)]
+    /// Graph calls this `lastMessagePreview`; present when expanded.
+    #[serde(rename = "lastMessagePreview", default)]
     pub last_message: Option<ChatMessage>,
+    /// When anything in the chat last changed, a new message included.
+    #[serde(rename = "lastUpdatedDateTime", default)]
+    pub last_updated: Option<DateTime<Utc>>,
+    /// What the signed-in person has seen of the chat.
+    #[serde(default)]
+    pub viewpoint: Option<Viewpoint>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// The caller's own view of a chat.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Viewpoint {
+    /// The newest message Teams has recorded as read, on any device.
+    #[serde(rename = "lastMessageReadDateTime", default)]
+    pub last_read: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMember {
+    /// The membership id. This is not the user's id; see `user_id`.
     #[serde(default)]
     pub id: Option<String>,
+    /// The Entra user id of the member, which presence is keyed by.
+    #[serde(default)]
+    pub user_id: Option<String>,
     #[serde(default)]
     pub display_name: Option<String>,
     #[serde(rename = "userPrincipalName", default)]
@@ -32,7 +52,7 @@ pub struct ChatMember {
 }
 
 /// A message inside a chat.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub id: String,
@@ -48,16 +68,79 @@ pub struct ChatMessage {
     pub kind: Option<String>,
     #[serde(default)]
     pub web_url: Option<String>,
+    /// Set when the message was deleted; the body is then empty.
+    #[serde(rename = "deletedDateTime", default)]
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    /// Set when the text was edited after sending.
+    #[serde(rename = "lastEditedDateTime", default)]
+    pub edited_at: Option<DateTime<Utc>>,
+    /// `normal`, `high` or `urgent`.
+    #[serde(default)]
+    pub importance: Option<String>,
+    #[serde(default)]
+    pub mentions: Vec<Mention>,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+    /// What a system event message is about (call ended, member added...).
+    #[serde(default)]
+    pub event_detail: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// A file, card or quoted reply carried by a message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// For a quoted reply, a JSON document describing the quoted message.
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+/// An `@mention` inside a message body.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mention {
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub mention_text: Option<String>,
+    #[serde(default)]
+    pub mentioned: Option<IdentitySet>,
+}
+
+/// A reaction someone left on a message.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reaction {
+    /// `like`, `heart`, `laugh`, `surprised`, `sad`, `angry`, or an emoji.
+    #[serde(default)]
+    pub reaction_type: Option<String>,
+    #[serde(default)]
+    pub user: Option<IdentitySet>,
+}
+
+/// The message a reply quotes, as Teams describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotedReply {
+    pub author: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdentitySet {
     #[serde(default)]
     pub user: Option<User>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
     #[serde(default)]
@@ -68,7 +151,7 @@ pub struct User {
     pub principal_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageBody {
     #[serde(default)]
@@ -93,8 +176,152 @@ impl ChatMessage {
             .unwrap_or_else(|| "unknown".to_string())
     }
 
-    /// The message text with HTML stripped, for display in a terminal.
+    /// The sender's user id, when the sender is a person.
+    pub fn author_id(&self) -> Option<&str> {
+        self.from
+            .as_ref()
+            .and_then(|i| i.user.as_ref())
+            .and_then(|u| u.id.as_deref())
+    }
+
+    /// Whether this is a system event (member added, call ended, ...)
+    /// rather than something a person wrote.
+    pub fn is_event(&self) -> bool {
+        self.kind.as_deref().is_some_and(|k| k != "message")
+    }
+
+    /// Whether the text changed after it was sent.
+    pub fn is_edited(&self) -> bool {
+        self.edited_at.is_some() && self.deleted_at.is_none()
+    }
+
+    /// Whether the sender flagged it high-importance or urgent.
+    pub fn is_important(&self) -> bool {
+        matches!(self.importance.as_deref(), Some("high" | "urgent"))
+    }
+
+    /// Whether `user_id` is `@mentioned` in it.
+    pub fn mentions_user(&self, user_id: &str) -> bool {
+        self.mentions.iter().any(|m| {
+            m.mentioned
+                .as_ref()
+                .and_then(|i| i.user.as_ref())
+                .and_then(|u| u.id.as_deref())
+                == Some(user_id)
+        })
+    }
+
+    /// The message this one replies to, when it quotes one.
+    pub fn quoted_reply(&self) -> Option<QuotedReply> {
+        let attachment = self
+            .attachments
+            .iter()
+            .find(|a| a.content_type.as_deref() == Some("messageReference"))?;
+        let doc: serde_json::Value = serde_json::from_str(attachment.content.as_deref()?).ok()?;
+        let preview = doc.get("messagePreview")?.as_str()?.trim().to_string();
+        let author = doc
+            .pointer("/messageSender/user/displayName")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("someone")
+            .to_string();
+        Some(QuotedReply { author, preview })
+    }
+
+    /// Reactions tallied by kind, in the order first seen, with whether
+    /// `me` is among the people who left each.
+    pub fn reaction_summary(&self, me: Option<&str>) -> Vec<(String, usize, bool)> {
+        let mut tally: Vec<(String, usize, bool)> = Vec::new();
+        for reaction in &self.reactions {
+            let emoji = reaction_emoji(reaction.reaction_type.as_deref().unwrap_or("like"));
+            let mine = me.is_some()
+                && reaction
+                    .user
+                    .as_ref()
+                    .and_then(|i| i.user.as_ref())
+                    .and_then(|u| u.id.as_deref())
+                    == me;
+            match tally.iter_mut().find(|(e, _, _)| *e == emoji) {
+                Some(entry) => {
+                    entry.1 += 1;
+                    entry.2 |= mine;
+                }
+                None => tally.push((emoji, 1, mine)),
+            }
+        }
+        tally
+    }
+
+    /// A sentence describing a system event, when it is one Teams
+    /// documents.
+    pub fn event_text(&self) -> Option<String> {
+        let detail = self.event_detail.as_ref()?;
+        let kind = detail.get("@odata.type")?.as_str()?;
+        let initiator = detail
+            .pointer("/initiator/user/displayName")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Someone");
+        let names = |key: &str| -> String {
+            detail
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .map(|members| {
+                    members
+                        .iter()
+                        .filter_map(|m| m.get("displayName").and_then(serde_json::Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "someone".to_string())
+        };
+        let text = match kind.trim_start_matches("#microsoft.graph.") {
+            "callEndedEventMessageDetail" => {
+                let duration = detail
+                    .get("callDuration")
+                    .and_then(serde_json::Value::as_str)
+                    .map(describe_duration)
+                    .unwrap_or_default();
+                if duration.is_empty() {
+                    "📞 Call ended".to_string()
+                } else {
+                    format!("📞 Call ended · {duration}")
+                }
+            }
+            "callStartedEventMessageDetail" => format!("📞 {initiator} started a call"),
+            "callRecordingEventMessageDetail" => "⏺ A call was recorded".to_string(),
+            "callTranscriptEventMessageDetail" => "📝 A call transcript is ready".to_string(),
+            "membersAddedEventMessageDetail" => {
+                format!("👋 {initiator} added {}", names("members"))
+            }
+            "membersDeletedEventMessageDetail" => {
+                format!("🚪 {initiator} removed {}", names("members"))
+            }
+            "membersJoinedEventMessageDetail" => format!("👋 {} joined", names("members")),
+            "membersLeftEventMessageDetail" => format!("🚪 {} left", names("members")),
+            "chatRenamedEventMessageDetail" => {
+                let topic = detail
+                    .get("chatDisplayName")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("something new");
+                format!("✏️ {initiator} renamed the chat to “{topic}”")
+            }
+            "messagePinnedEventMessageDetail" => format!("📌 {initiator} pinned a message"),
+            "messageUnpinnedEventMessageDetail" => format!("📌 {initiator} unpinned a message"),
+            "teamsAppInstalledEventMessageDetail" => format!("🧩 {initiator} added an app"),
+            "teamsAppRemovedEventMessageDetail" => format!("🧩 {initiator} removed an app"),
+            "meetingPolicyUpdatedEventMessageDetail" => "⚙️ Meeting settings changed".to_string(),
+            _ => return None,
+        };
+        Some(text)
+    }
+
+    /// The message text with HTML reduced to plain lines, for display in
+    /// a terminal. Attachments are listed after the text, so a message
+    /// that is only a file or an image still says something.
     pub fn text(&self) -> String {
+        if self.deleted_at.is_some() {
+            return "(message deleted)".to_string();
+        }
         let raw = self
             .body
             .as_ref()
@@ -105,45 +332,230 @@ impl ChatMessage {
             .as_ref()
             .and_then(|b| b.content_type.as_deref())
             .is_some_and(|t| t.eq_ignore_ascii_case("html"));
-        if is_html {
-            strip_html(&raw)
-        } else {
-            raw
+        let mut text = if is_html { strip_html(&raw) } else { raw.trim().to_string() };
+
+        for attachment in &self.attachments {
+            // A quoted reply rides along as an attachment; the quote
+            // itself is not worth repeating.
+            if attachment.content_type.as_deref() == Some("messageReference") {
+                continue;
+            }
+            let label = attachment
+                .name
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "attachment".to_string());
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&format!("[file: {label}]"));
         }
+        text
     }
 }
 
-/// Minimal HTML-to-text: drop tags, decode the handful of entities that
-/// show up in Teams message bodies.
+/// The emoji for a Graph reaction type. Newer clients send the emoji
+/// itself, which passes through.
+pub fn reaction_emoji(kind: &str) -> String {
+    match kind {
+        "like" => "👍",
+        "heart" => "💖",
+        "laugh" => "😂",
+        "surprised" => "😮",
+        "sad" => "😢",
+        "angry" => "😡",
+        other => other,
+    }
+    .to_string()
+}
+
+/// `PT1H2M3S`-style ISO 8601 durations, as a person would say them.
+fn describe_duration(iso: &str) -> String {
+    let Some(rest) = iso.strip_prefix("PT") else {
+        return String::new();
+    };
+    let mut total = 0.0_f64;
+    let mut number = String::new();
+    for ch in rest.chars() {
+        match ch {
+            'H' | 'M' | 'S' => {
+                let value: f64 = number.parse().unwrap_or(0.0);
+                total += match ch {
+                    'H' => value * 3600.0,
+                    'M' => value * 60.0,
+                    _ => value,
+                };
+                number.clear();
+            }
+            _ => number.push(ch),
+        }
+    }
+    // Whole seconds are all a duration label needs.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let seconds = total.round().max(0.0) as u64;
+    match (seconds / 3600, (seconds % 3600) / 60, seconds % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m {s:02}s"),
+        (h, m, _) => format!("{h}h {m:02}m"),
+    }
+}
+
+/// HTML-to-text for Teams message bodies.
+///
+/// Block-level tags become line breaks, images become a placeholder,
+/// every other tag is dropped, and the entities Teams emits are decoded.
 fn strip_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '<' {
+            out.push(ch);
+            continue;
+        }
+        let mut tag = String::new();
+        for c in chars.by_ref() {
+            if c == '>' {
+                break;
+            }
+            tag.push(c);
+        }
+        let closing = tag.starts_with('/');
+        let name = tag
+            .trim_start_matches('/')
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match name.as_str() {
+            "br" => out.push('\n'),
+            "p" | "div" | "li" | "tr" | "blockquote" | "h1" | "h2" | "h3" if closing => {
+                out.push('\n');
+            }
+            "li" => out.push_str("• "),
+            "img" => out.push_str("[image]"),
             _ => {}
         }
     }
-    out.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .trim()
-        .to_string()
+
+    let decoded = decode_entities(&out);
+    // Trim each line and squeeze runs of blank lines down to one.
+    let mut lines: Vec<&str> = Vec::new();
+    for line in decoded.lines().map(str::trim_end) {
+        if line.trim().is_empty() && lines.last().is_none_or(|l| l.trim().is_empty()) {
+            continue;
+        }
+        lines.push(line);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+/// Decode the named entities Teams uses, plus numeric ones.
+fn decode_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let decoded = tail.find(';').filter(|end| *end <= 10).and_then(|end| {
+            let entity = &tail[1..end];
+            let ch = match entity {
+                "nbsp" => Some(' '),
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => entity.strip_prefix('#').and_then(|num| {
+                    let code = match num.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                        None => num.parse().ok(),
+                    };
+                    code.and_then(char::from_u32)
+                }),
+            };
+            ch.map(|c| (c, end))
+        });
+        match decoded {
+            Some((ch, end)) => {
+                out.push(ch);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl Chat {
     /// A label for the chat list: the topic, or the other participants.
     pub fn label(&self) -> String {
+        self.label_for(None)
+    }
+
+    /// When the chat last saw a message, for ordering and unread state.
+    pub fn last_activity(&self) -> Option<DateTime<Utc>> {
+        self.last_message
+            .as_ref()
+            .and_then(|m| m.created_at)
+            .or(self.last_updated)
+    }
+
+    /// Whether there is something newer than `seen_locally` and than what
+    /// Teams recorded as read. A message of your own is never unread.
+    pub fn is_unread(&self, seen_locally: Option<DateTime<Utc>>, me: Option<&str>) -> bool {
+        let Some(activity) = self.last_activity() else {
+            return false;
+        };
+        if me.is_some()
+            && self.last_message.as_ref().and_then(ChatMessage::author_id) == me
+        {
+            return false;
+        }
+        let read = self.viewpoint.as_ref().and_then(|v| v.last_read);
+        let seen = match (read, seen_locally) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        // With no read marker at all there is nothing to compare against;
+        // calling everything unread would be noise.
+        seen.is_some_and(|seen| activity > seen)
+    }
+
+    /// The other person in a one-on-one chat.
+    pub fn counterpart(&self, me: Option<&str>) -> Option<&ChatMember> {
+        if self.conversation_type.as_deref() != Some("oneOnOne") {
+            return None;
+        }
+        self.members
+            .iter()
+            .find(|m| me.is_none() || m.user_id.as_deref() != me)
+    }
+
+    /// A label that leaves the signed-in person out of the member list,
+    /// so a one-on-one chat is named after the other person.
+    pub fn label_for(&self, me: Option<&str>) -> String {
         if let Some(topic) = self.topic.as_ref().filter(|t| !t.is_empty()) {
             return topic.clone();
         }
-        let names: Vec<String> = self
+        let others: Vec<&ChatMember> = self
             .members
+            .iter()
+            .filter(|m| me.is_none() || m.user_id.as_deref() != me)
+            .collect();
+        // A chat with only yourself in it is still worth a name.
+        let members = if others.is_empty() {
+            self.members.iter().collect()
+        } else {
+            others
+        };
+        let names: Vec<String> = members
             .iter()
             .filter_map(|m| m.display_name.clone())
             .collect();
@@ -153,6 +565,23 @@ impl Chat {
             names.join(", ")
         }
     }
+}
+
+/// One page of a chat's messages, newest first, and the link to the
+/// page of older messages when there is one.
+#[derive(Debug, Clone, Default)]
+pub struct MessagePage {
+    pub messages: Vec<ChatMessage>,
+    pub older: Option<String>,
+}
+
+/// The signed-in person, from `GET /me`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 /// The body of a chat message send.
@@ -185,9 +614,17 @@ impl<'a> Chats<'a> {
         }
     }
 
-    /// `GET /me/chats` — the signed-in user's chats.
-    pub async fn list(&self) -> Result<Vec<Chat>> {
-        let mut path = format!("/me/chats?$top={}", self.page_size);
+    /// `GET /me/chats` — the signed-in user's chats, with their members
+    /// expanded so a chat without a topic can be named after its people,
+    /// and, when `with_preview`, the last message of each.
+    pub async fn list(&self, with_preview: bool) -> Result<Vec<Chat>> {
+        let expand = if with_preview {
+            "members,lastMessagePreview"
+        } else {
+            "members"
+        };
+        // Graph caps `$top` at 50 when `$expand` is present.
+        let mut path = format!("/me/chats?$expand={expand}&$top={}", self.page_size.min(50));
         let mut chats: Vec<Chat> = Vec::new();
         // One page is enough for a terminal; follow one more if the first
         // is full so the list does not look artificially short.
@@ -202,14 +639,22 @@ impl<'a> Chats<'a> {
         Ok(chats)
     }
 
-    /// `GET /chats/{chat-id}/messages` — newest first.
-    pub async fn messages(&self, chat_id: &str) -> Result<Vec<ChatMessage>> {
+    /// `GET /chats/{chat-id}/messages` — the newest page, newest first.
+    pub async fn messages(&self, chat_id: &str) -> Result<MessagePage> {
         let path = format!(
             "/chats/{chat_id}/messages?$top={}&$orderby=createdDateTime desc",
-            self.page_size
+            self.page_size.min(50)
         );
-        let page: Page<ChatMessage> = self.graph.get(&path).await?;
-        Ok(page.value)
+        self.page(&path).await
+    }
+
+    /// Follow a `nextLink` to the next-older page of messages.
+    pub async fn page(&self, link: &str) -> Result<MessagePage> {
+        let page: Page<ChatMessage> = self.graph.get(link).await?;
+        Ok(MessagePage {
+            messages: page.value,
+            older: page.next_link,
+        })
     }
 
     /// `POST /chats/{chat-id}/messages` — send a plain-text message.
@@ -244,6 +689,7 @@ mod tests {
             }),
             kind: None,
             web_url: None,
+            ..ChatMessage::default()
         }
     }
 
@@ -296,6 +742,57 @@ mod tests {
     }
 
     #[test]
+    fn paragraphs_and_breaks_become_lines() {
+        let m = message("<p>one</p><p>two<br>three</p><p>&nbsp;</p>", "html");
+        assert_eq!(m.text(), "one\ntwo\nthree");
+    }
+
+    #[test]
+    fn numeric_entities_are_decoded() {
+        let m = message("it&#39;s &#x2014; fine &amp; good &unknown;", "html");
+        assert_eq!(m.text(), "it's \u{2014} fine & good &unknown;");
+    }
+
+    #[test]
+    fn an_image_only_message_still_says_something() {
+        let m = message("<p><img src=\"x\"></p>", "html");
+        assert_eq!(m.text(), "[image]");
+    }
+
+    #[test]
+    fn a_file_is_listed_after_the_text() {
+        let mut m = message("<p>see this</p>", "html");
+        m.attachments.push(Attachment {
+            content_type: Some("reference".into()),
+            name: Some("plan.pdf".into()),
+            ..Attachment::default()
+        });
+        m.attachments.push(Attachment {
+            content_type: Some("messageReference".into()),
+            ..Attachment::default()
+        });
+        assert_eq!(m.text(), "see this\n[file: plan.pdf]");
+    }
+
+    #[test]
+    fn a_one_on_one_chat_is_named_after_the_other_person() {
+        let member = |id: &str, name: &str| ChatMember {
+            id: Some(format!("membership-{id}")),
+            user_id: Some(id.into()),
+            display_name: Some(name.into()),
+            principal_name: None,
+        };
+        let chat = Chat {
+            id: "c1".into(),
+            topic: None,
+            conversation_type: Some("oneOnOne".into()),
+            members: vec![member("me", "Me Myself"), member("u2", "Grace")],
+            ..Chat::default()
+        };
+        assert_eq!(chat.label_for(Some("me")), "Grace");
+    }
+
+    #[test]
     fn plain_text_bodies_are_left_alone() {
         let m = message("hello world", "text");
         assert_eq!(m.text(), "hello world");
@@ -316,10 +813,11 @@ mod tests {
             conversation_type: Some("group".into()),
             members: vec![ChatMember {
                 id: Some("u1".into()),
+                user_id: Some("u1".into()),
                 display_name: Some("Ada".into()),
                 principal_name: None,
             }],
-            last_message: None,
+            ..Chat::default()
         };
         assert_eq!(chat.label(), "Ada");
     }
@@ -332,10 +830,11 @@ mod tests {
             conversation_type: Some("group".into()),
             members: vec![ChatMember {
                 id: Some("u1".into()),
+                user_id: Some("u1".into()),
                 display_name: Some("Ada".into()),
                 principal_name: None,
             }],
-            last_message: None,
+            ..Chat::default()
         };
         assert_eq!(chat.label(), "Design");
     }
@@ -347,7 +846,7 @@ mod tests {
             topic: None,
             conversation_type: None,
             members: Vec::new(),
-            last_message: None,
+            ..Chat::default()
         };
         assert_eq!(chat.label(), "chat 01234567");
     }

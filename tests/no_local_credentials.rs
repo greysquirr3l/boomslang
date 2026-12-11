@@ -57,7 +57,8 @@ fn source_files(directory: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<(
 #[test]
 fn no_local_credential_appears_in_this_repository() -> TestResult {
     let root = repository_root();
-    let config_path = Config::default_path()?;
+    let config = Config::load()?;
+    let config_path = config.config_path()?;
 
     if !config_path.exists() {
         // There is no configuration on this machine, so there is nothing
@@ -69,8 +70,6 @@ fn no_local_credential_appears_in_this_repository() -> TestResult {
         !config_path.starts_with(&root),
         "the configuration file is inside the repository; move it out",
     );
-
-    let config = Config::load()?;
 
     let mut credentials: Vec<String> = Vec::new();
 

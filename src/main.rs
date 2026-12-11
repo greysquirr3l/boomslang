@@ -1,34 +1,43 @@
 //! boomslang — a terminal UI Microsoft Teams client.
 
-use std::io::Stdout;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::io::{Stdout, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use chrono::{DateTime, Utc};
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen,
+    LeaveAlternateScreen, SetTitle,
 };
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Position;
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 
 use boomslang::api::calls::Call;
-use boomslang::api::chats::{Chat, ChatMessage};
+use boomslang::api::chats::{Chat, ChatMessage, MessagePage, Profile};
 use boomslang::api::presence::UserPresence;
 use boomslang::auth::authorization_code::open_in_browser;
 use boomslang::auth::source::AccessToken;
 use boomslang::auth::SessionStore;
+use boomslang::cache::{MessageCache, Older};
 use boomslang::config::Config;
-use boomslang::cornichon_menu::{chat_picker, command_menu, shortcut_sheet};
+use boomslang::cornichon_menu::{chat_picker, command_menu};
 use boomslang::teams::TeamsClient;
-use boomslang::tui::app::{App, Focus, Overlay};
+use boomslang::tui::app::{App, Cue, Focus, Overlay};
+use boomslang::tui::theme;
+use cornichon::{ColorDepth, Density, EditorAction, MONO, Motion, ToastKind};
 
 #[derive(Parser, Debug)]
 #[command(name = "boomslang", version, about = "A terminal UI Microsoft Teams client")]
@@ -100,17 +109,28 @@ enum Command {
     /// Start the terminal UI (default).
     #[default]
     Tui,
+    /// Try the interface offline with a made-up workspace. No sign-in,
+    /// no network; people in it reply on their own.
+    Demo,
 }
 
 /// Events the background tasks push into the UI loop.
 enum AppEvent {
+    Me(Profile),
     Chats(Vec<Chat>),
-    Messages(String, Vec<ChatMessage>),
-    Sent(ChatMessage),
+    /// The newest page of a chat.
+    Messages(String, MessagePage),
+    MessagesFailed(String, String),
+    /// A page of a chat's older history.
+    Older(String, MessagePage),
+    OlderFailed(String, String),
+    /// An outbox entry made it; the message as Graph stored it.
+    Sent(u64, String, Box<ChatMessage>),
+    /// An outbox entry did not make it.
+    SendFailed(u64, String),
     Presence(Vec<UserPresence>),
     Call(Call),
     Failed(String),
-    Notice(String),
 }
 
 /// What a keystroke asked the application to do.
@@ -118,9 +138,22 @@ enum AppEvent {
 enum Action {
     Send(String),
     Refresh,
+    /// The chat selection moved; fetch it once it settles.
+    SelectionMoved,
+    /// Fetch the selected chat's older history.
+    LoadOlder,
     OpenChat(String),
     Logout,
     Call(String),
+    Help,
+    Search,
+    NextUnread,
+    /// The named theme, or the next one.
+    Theme(Option<String>),
+    /// The named motion level, or the next one.
+    Motion(Option<String>),
+    Density,
+    OpenLink,
     Quit,
 }
 
@@ -171,6 +204,7 @@ async fn main() -> Result<()> {
             .await
         }
         Command::Tui => run_tui(config).await,
+        Command::Demo => run_demo(&config).await,
     }
 }
 
@@ -230,7 +264,7 @@ async fn command_chats(config: Config) -> Result<()> {
 
 async fn command_messages(config: Config, chat_id: &str) -> Result<()> {
     let client = signed_in_client(config).await?;
-    for message in client.messages(chat_id).await? {
+    for message in client.messages(chat_id).await?.messages {
         println!(
             "[{}] {}: {}",
             message
@@ -348,13 +382,124 @@ async fn command_call(
     Ok(())
 }
 
+/// How long the chat selection has to sit still before it is fetched,
+/// so holding an arrow key does not fire a request per chat passed.
+const SELECT_SETTLE: Duration = Duration::from_millis(150);
+
+/// Frame interval while a transition, the splash or a toast is moving.
+const FAST_FRAME: Duration = Duration::from_millis(33);
+
+/// Frame interval for the idle ambient animation.
+const AMBIENT_FRAME: Duration = Duration::from_millis(66);
+
+/// How often the demo's people say something.
+const DEMO_CHATTER: Duration = Duration::from_secs(8);
+
+/// What the event loop hands every action.
+struct Ctx {
+    /// The connection to Teams; `None` in the demo.
+    client: Option<Arc<TeamsClient>>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    cache_path: Option<PathBuf>,
+}
+
+impl Ctx {
+    /// Reload the chat list, when there is somewhere to reload it from.
+    fn refresh(&self) {
+        if let Some(client) = &self.client {
+            spawn_refresh(client.clone(), self.tx.clone());
+        }
+    }
+}
+
+/// The presentation settings, with the environment's say applied.
+fn configure(app: &mut App, config: &Config) {
+    let ui = &config.ui;
+    app.motion = Motion::parse(&ui.motion);
+    app.density = Density::parse(&ui.density);
+    app.depth = ColorDepth::detect(&ui.color);
+    app.notify = ui.notify;
+    // https://no-color.org: an explicit request for no colour wins.
+    app.theme = if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        MONO
+    } else {
+        match theme::named(&ui.theme) {
+            Some(theme) => theme,
+            None => {
+                app.toast(
+                    ToastKind::Error,
+                    format!("Unknown theme “{}”", ui.theme),
+                    "using boomslang — see ? for the list",
+                );
+                theme::BOOMSLANG
+            }
+        }
+    };
+}
+
 async fn run_tui(config: Config) -> Result<()> {
-    let poll_seconds = config.ui.poll_seconds.max(1);
-    let client = Arc::new(signed_in_client(config).await?);
+    let poll = Duration::from_secs(config.ui.poll_seconds.max(1));
+    let cache_path = config.cache_path();
+    let mut app = App::new(
+        cache_path
+            .as_deref()
+            .map_or_else(MessageCache::new, MessageCache::load),
+    );
+    configure(&mut app, &config);
+    let client = Arc::new(signed_in_client(config.clone()).await?);
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
+    app.status = if app.chats().is_empty() {
+        "loading chats".to_string()
+    } else {
+        format!("{} chats from cache", app.chats().len())
+    };
+    app.pending_load = Some(Instant::now());
+    open(&mut app, &config);
+
+    let ctx = Ctx {
+        client: Some(client.clone()),
+        tx,
+        cache_path,
+    };
+    spawn_me(client, ctx.tx.clone());
+    ctx.refresh();
+    event_loop(app, &ctx, rx, poll).await
+}
+
+/// The interface over the made-up workspace, with no network at all.
+async fn run_demo(config: &Config) -> Result<()> {
+    let mut app = boomslang::tui::demo::workspace();
+    configure(&mut app, config);
+    app.live = false;
+    app.status = "demo — nothing here is real".to_string();
+    open(&mut app, config);
+    let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
+    let ctx = Ctx {
+        client: None,
+        tx,
+        cache_path: None,
+    };
+    event_loop(app, &ctx, rx, DEMO_CHATTER).await
+}
+
+/// Open with the splash, or straight into the reveal.
+fn open(app: &mut App, config: &Config) {
+    if config.ui.splash {
+        app.open_splash();
+    } else {
+        app.cue(Cue::Reveal);
+    }
+}
+
+/// Draw, wait for something to happen, apply it, repeat.
+async fn event_loop(
+    mut app: App,
+    ctx: &Ctx,
+    mut rx: mpsc::UnboundedReceiver<AppEvent>,
+    poll: Duration,
+) -> Result<()> {
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<Event>();
-
     // crossterm's reader is blocking, so it gets its own thread.
     std::thread::spawn(move || {
         while let Ok(event) = event::read() {
@@ -365,32 +510,102 @@ async fn run_tui(config: Config) -> Result<()> {
     });
 
     let mut terminal = setup_terminal()?;
-    let mut app = App::new();
-    app.status = "signed in".to_string();
-
-    let mut tick = tokio::time::interval(Duration::from_secs(poll_seconds));
+    let mut tick = tokio::time::interval(poll);
     tick.tick().await;
+    let mut chatter = 0_usize;
+    if ctx.client.is_none() {
+        // The demo has everything already; let the splash go when ready.
+        app.live = true;
+    }
+    let mut title_unread = usize::MAX;
 
     let result = loop {
+        if app.splash.is_some() && app.splash_done() {
+            app.close_splash();
+        }
         if terminal.draw(|frame| boomslang::tui::ui::draw(frame, &mut app)).is_err() {
             break Ok(());
         }
+        // A conversation too short to fill the pane fetches what is above
+        // it, rather than leaving an empty pane and a hint to scroll.
+        if app.max_scroll == 0
+            && app.splash.is_none()
+            && !app.selected_is_loading()
+            && matches!(app.selected_history().map(|h| &h.older), Some(Older::More(_)))
+        {
+            request_older(&mut app, ctx);
+        }
+
+        let unread = app.unread_chats();
+        if unread != title_unread {
+            title_unread = unread;
+            let title = if unread > 0 {
+                format!("boomslang ({unread})")
+            } else {
+                "boomslang".to_string()
+            };
+            drop(execute!(std::io::stdout(), SetTitle(title)));
+        }
+
+        let settle = app.pending_load;
+        let frame = app.animating().then(|| {
+            let fast = app.splash.is_some()
+                || app.fx.is_running()
+                || !app.cues.is_empty()
+                || !app.toasts.is_empty()
+                || !app.fresh.is_empty();
+            Instant::now() + if fast { FAST_FRAME } else { AMBIENT_FRAME }
+        });
         tokio::select! {
             Some(event) = key_rx.recv() => {
-                if let Event::Key(key) = event
-                    && key.kind == KeyEventKind::Press
-                    && let Some(action) = handle_key(&mut app, key)
-                    && let Err(err) = dispatch(action, &client, &tx, &mut app)
+                let action = match event {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => handle_key(&mut app, key),
+                    Event::Mouse(mouse) => handle_mouse(&mut app, mouse),
+                    Event::FocusGained => {
+                        app.term_focused = true;
+                        app.mark_selected_seen();
+                        None
+                    }
+                    Event::FocusLost => {
+                        app.term_focused = false;
+                        None
+                    }
+                    Event::Paste(text) if app.focus == Focus::Compose => {
+                        app.compose.insert_str(&text);
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(action) = action
+                    && let Err(err) = dispatch(action, ctx, &mut app)
                 {
-                    app.error = Some(err.to_string());
+                    app.fail(err.to_string());
                 }
             }
             Some(event) = rx.recv() => {
                 apply_event(&mut app, event);
             }
+            () = wait_until(settle) => {
+                app.pending_load = None;
+                if let Some(chat_id) = app.selected_chat_id() {
+                    request_latest(&mut app, ctx, chat_id);
+                }
+            }
+            () = wait_until(frame) => {}
             _ = tick.tick() => {
-                let chat_id = app.selected_chat_id();
-                spawn_refresh(client.clone(), tx.clone(), chat_id);
+                if ctx.client.is_some() {
+                    ctx.refresh();
+                    if let Some(chat_id) = app.selected_chat_id() {
+                        request_latest(&mut app, ctx, chat_id);
+                    }
+                    save_cache(&mut app, ctx.cache_path.as_deref());
+                } else if let Some((chats, chat_id, page)) =
+                    boomslang::tui::demo::incoming(&app, chatter)
+                {
+                    chatter += 1;
+                    apply_event(&mut app, AppEvent::Chats(chats));
+                    apply_event(&mut app, AppEvent::Messages(chat_id, page));
+                }
             }
         }
         if app.should_quit {
@@ -398,120 +613,332 @@ async fn run_tui(config: Config) -> Result<()> {
         }
     };
 
+    save_cache(&mut app, ctx.cache_path.as_deref());
     restore_terminal(&mut terminal)?;
     result
 }
 
+/// Sleep until `deadline`, or forever when there is none.
+async fn wait_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Write the cache to disk when it changed since the last write.
+fn save_cache(app: &mut App, path: Option<&Path>) {
+    let Some(path) = path else {
+        return;
+    };
+    if !app.cache.take_dirty() {
+        return;
+    }
+    let written = app
+        .cache
+        .to_json()
+        .and_then(|json| boomslang::cache::save(path, &json));
+    if let Err(err) = written {
+        app.fail(format!("could not write the message cache: {err}"));
+    }
+}
+
+/// Whether the terminal reports Shift+Enter apart from Enter.
+static ENHANCED_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableFocusChange,
+        EnableBracketedPaste
+    )?;
+    if matches!(supports_keyboard_enhancement(), Ok(true)) {
+        execute!(
+            stdout,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
+        ENHANCED_KEYS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     Ok(Terminal::new(CrosstermBackend::new(stdout))?)
 }
 
 fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
+    if ENHANCED_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
+        drop(execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags));
+    }
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
         LeaveAlternateScreen,
-        DisableMouseCapture
+        DisableMouseCapture,
+        DisableFocusChange,
+        DisableBracketedPaste,
+        SetTitle("")
     )?;
     terminal.show_cursor()?;
     Ok(())
 }
 
+/// A desktop notification through the terminal: OSC 9, which iTerm2,
+/// WezTerm, Ghostty, kitty and Windows Terminal all raise as a system
+/// notification. Inside tmux it is wrapped so tmux passes it through.
+fn notify(title: &str, body: &str) {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .take(180)
+            .collect()
+    };
+    let text = format!("{} — {}", clean(title), clean(body));
+    let sequence = if std::env::var_os("TMUX").is_some() {
+        format!("\x1bPtmux;\x1b\x1b]9;{text}\x07\x1b\\")
+    } else {
+        format!("\x1b]9;{text}\x07")
+    };
+    let mut stdout = std::io::stdout();
+    drop(stdout.write_all(sequence.as_bytes()));
+    drop(stdout.flush());
+}
+
+/// Scroll toward older messages, asking for more history at the top.
+fn scroll_up(app: &mut App, rows: usize) -> Option<Action> {
+    app.scroll_up(rows).then_some(Action::LoadOlder)
+}
+
+/// Open the chat search with the cursor in it.
+fn start_search(app: &mut App) {
+    app.focus = Focus::Chats;
+    app.filter.get_or_insert_with(String::new);
+    app.filter_editing = true;
+}
+
+fn open_overlay(app: &mut App, overlay: Overlay) {
+    app.overlay = overlay;
+    app.cue(Cue::Overlay);
+}
+
 /// Turn a keystroke into an action, or handle it in place.
 fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl && key.code == KeyCode::Char('c') {
+        return Some(Action::Quit);
+    }
+
+    // Any key lets you past the splash.
+    if app.splash.is_some() {
+        app.close_splash();
+        return None;
+    }
+
     if app.overlay_is_open() {
+        let palette = matches!(app.overlay, Overlay::Commands(_));
         let action = app.handle_overlay_key(key);
         if let Some(cornichon::domain::MenuAction::Selected(item)) = action {
+            app.overlay = Overlay::None;
             // The slash palette puts the command in the name; the chat
             // picker puts the chat id in the description.
-            return Some(match app.overlay {
-                Overlay::Commands(_) => command_action(item.name()),
-                _ => Action::OpenChat(item.description().to_string()),
+            return Some(if palette {
+                command_action(item.name())
+            } else {
+                Action::OpenChat(item.description().to_string())
             });
         }
         return None;
     }
 
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if app.filter_editing {
+        return handle_filter_key(app, key);
+    }
+
+    // Keys that mean the same thing in every pane.
     match key.code {
-        KeyCode::Char('c') if ctrl => Some(Action::Quit),
-        KeyCode::Char('q') => Some(Action::Quit),
-        KeyCode::Char('?') => {
-            match shortcut_sheet() {
-                Ok(modal) => app.overlay = Overlay::Shortcuts(modal),
-                Err(err) => app.error = Some(format!("{err:?}")),
-            }
-            None
-        }
-        KeyCode::Char('/') => {
-            match command_menu() {
-                Ok(menu) => app.overlay = Overlay::Commands(menu),
-                Err(err) => app.error = Some(format!("{err:?}")),
-            }
-            None
-        }
         KeyCode::Char('p') if ctrl => {
-            match chat_picker(&app.chats) {
-                Ok(menu) => app.overlay = Overlay::ChatPicker(menu),
-                Err(err) => app.error = Some(format!("{err:?}")),
+            match chat_picker(app.chats(), app.me.as_deref(), &app.theme) {
+                Ok(menu) => open_overlay(app, Overlay::ChatPicker(menu)),
+                Err(err) => app.fail(format!("{err:?}")),
             }
-            None
+            return None;
         }
-        KeyCode::Char('r') => Some(Action::Refresh),
+        KeyCode::Char('f') if ctrl => {
+            start_search(app);
+            return None;
+        }
+        KeyCode::PageUp => return scroll_up(app, app.page()),
+        KeyCode::PageDown => {
+            app.scroll_down(app.page());
+            return None;
+        }
         KeyCode::Tab => {
             app.focus = match app.focus {
                 Focus::Chats => Focus::Messages,
                 Focus::Messages => Focus::Compose,
                 Focus::Compose => Focus::Chats,
             };
+            return None;
+        }
+        KeyCode::BackTab => {
+            app.focus = match app.focus {
+                Focus::Chats => Focus::Compose,
+                Focus::Messages => Focus::Chats,
+                Focus::Compose => Focus::Messages,
+            };
+            return None;
+        }
+        _ => {}
+    }
+
+    if app.focus == Focus::Compose {
+        return handle_compose_key(app, key);
+    }
+
+    let in_chats = app.focus == Focus::Chats;
+    match key.code {
+        KeyCode::Char('q') => Some(Action::Quit),
+        KeyCode::Char('?') => {
+            open_overlay(app, Overlay::Help);
             None
+        }
+        KeyCode::Char('/') => {
+            match command_menu(&app.theme) {
+                Ok(menu) => open_overlay(app, Overlay::Commands(menu)),
+                Err(err) => app.fail(format!("{err:?}")),
+            }
+            None
+        }
+        KeyCode::Char('r') => Some(Action::Refresh),
+        KeyCode::Char('f') => {
+            start_search(app);
+            None
+        }
+        KeyCode::Char('n') => Some(Action::NextUnread),
+        KeyCode::Char('T') => Some(Action::Theme(None)),
+        KeyCode::Char('E') => Some(Action::Motion(None)),
+        KeyCode::Char('z') => Some(Action::Density),
+        KeyCode::Char('o') => Some(Action::OpenLink),
+        KeyCode::Char('i') | KeyCode::Enter => {
+            app.focus = Focus::Compose;
+            None
+        }
+        KeyCode::Esc => {
+            if app.filter.is_some() {
+                app.filter = None;
+            }
+            app.focus = Focus::Chats;
+            None
+        }
+        KeyCode::Up | KeyCode::Char('k') if in_chats => {
+            app.select_previous().then_some(Action::SelectionMoved)
+        }
+        KeyCode::Down | KeyCode::Char('j') if in_chats => {
+            app.select_next().then_some(Action::SelectionMoved)
+        }
+        KeyCode::Home | KeyCode::Char('g') if in_chats => {
+            app.select_first().then_some(Action::SelectionMoved)
+        }
+        KeyCode::End | KeyCode::Char('G') if in_chats => {
+            app.select_last().then_some(Action::SelectionMoved)
+        }
+        KeyCode::Up | KeyCode::Char('k') => scroll_up(app, 1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.scroll_down(1);
+            None
+        }
+        KeyCode::Home | KeyCode::Char('g') => scroll_up(app, usize::MAX),
+        KeyCode::End | KeyCode::Char('G') => {
+            app.scroll_to_latest();
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Keys while typing in the chat search.
+fn handle_filter_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    let before = app.selected;
+    match key.code {
+        KeyCode::Esc => {
+            app.filter = None;
+            app.filter_editing = false;
+            return None;
+        }
+        KeyCode::Enter => {
+            app.filter_editing = false;
+            if app.filter.as_deref().is_some_and(|f| f.trim().is_empty()) {
+                app.filter = None;
+            }
+            return None;
         }
         KeyCode::Up => {
-            if app.focus == Focus::Chats {
-                app.select_previous();
-            }
-            None
+            app.select_previous();
         }
         KeyCode::Down => {
-            if app.focus == Focus::Chats {
-                app.select_next();
-            }
-            None
-        }
-        KeyCode::Enter => match app.focus {
-            Focus::Chats | Focus::Messages => {
-                app.focus = Focus::Compose;
-                None
-            }
-            Focus::Compose => {
-                let text = app.compose.trim().to_string();
-                if text.is_empty() {
-                    None
-                } else {
-                    app.compose.clear();
-                    Some(Action::Send(text))
-                }
-            }
-        },
-        KeyCode::Esc => {
-            if app.focus == Focus::Compose {
-                app.focus = Focus::Chats;
-            }
-            None
+            app.select_next();
         }
         KeyCode::Backspace => {
-            if app.focus == Focus::Compose {
-                app.compose.pop();
+            if let Some(filter) = &mut app.filter {
+                filter.pop();
             }
+        }
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.filter.get_or_insert_with(String::new).push(c);
+        }
+        _ => {}
+    }
+    // Keep the selection inside what is shown.
+    let visible = app.visible_chats();
+    if !visible.contains(&app.selected) {
+        app.select_first();
+    }
+    (app.selected != before).then_some(Action::SelectionMoved)
+}
+
+/// Keys while writing a message: the editor has them all; Esc leaves.
+fn handle_compose_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    match app.compose.update(key) {
+        EditorAction::Submit(text) => Some(Action::Send(text)),
+        EditorAction::Cancel => {
+            app.focus = Focus::Chats;
             None
         }
-        KeyCode::Char(c) => {
-            if app.focus == Focus::Compose {
-                app.compose.push(c);
-            }
+        EditorAction::Changed | EditorAction::None => None,
+    }
+}
+
+/// The wheel scrolls whichever pane it is over; a click focuses a pane
+/// or picks a chat.
+fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
+    if app.splash.is_some() || app.overlay_is_open() {
+        return None;
+    }
+    let at = Position::new(mouse.column, mouse.row);
+    let over_chats = app.chats_area.contains(at);
+    match mouse.kind {
+        MouseEventKind::ScrollUp if over_chats => {
+            app.select_previous().then_some(Action::SelectionMoved)
+        }
+        MouseEventKind::ScrollDown if over_chats => {
+            app.select_next().then_some(Action::SelectionMoved)
+        }
+        MouseEventKind::ScrollUp => scroll_up(app, 3),
+        MouseEventKind::ScrollDown => {
+            app.scroll_down(3);
+            None
+        }
+        MouseEventKind::Down(MouseButton::Left) if over_chats => {
+            app.focus = Focus::Chats;
+            boomslang::tui::sidebar::hit(app, mouse.row)
+                .and_then(|index| app.select(index).then_some(Action::SelectionMoved))
+        }
+        MouseEventKind::Down(MouseButton::Left) if app.messages_area.contains(at) => {
+            app.focus = Focus::Messages;
+            None
+        }
+        MouseEventKind::Down(MouseButton::Left) if app.compose_area.contains(at) => {
+            app.focus = Focus::Compose;
             None
         }
         _ => None,
@@ -520,64 +947,196 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
 
 /// Map a slash-menu command name onto an action.
 fn command_action(name: &str) -> Action {
+    let arg = |prefix: &str| name.trim_start_matches(prefix).trim().to_string();
     match name {
         "/quit" => Action::Quit,
         "/refresh" => Action::Refresh,
         "/logout" => Action::Logout,
-        other if other.starts_with("/call ") => {
-            Action::Call(other.trim_start_matches("/call ").trim().to_string())
+        "/help" => Action::Help,
+        "/search" => Action::Search,
+        "/unread" => Action::NextUnread,
+        "/density" => Action::Density,
+        other if other.starts_with("/theme") => {
+            Some(arg("/theme")).filter(|s| !s.is_empty()).map_or(Action::Theme(None), |t| Action::Theme(Some(t)))
         }
-        other if other.starts_with("/open ") => {
-            Action::OpenChat(other.trim_start_matches("/open ").trim().to_string())
+        other if other.starts_with("/motion") => {
+            Some(arg("/motion")).filter(|s| !s.is_empty()).map_or(Action::Motion(None), |m| Action::Motion(Some(m)))
         }
+        other if other.starts_with("/call ") => Action::Call(arg("/call ")),
+        other if other.starts_with("/open ") => Action::OpenChat(arg("/open ")),
         _ => Action::Refresh,
     }
 }
 
-fn dispatch(
-    action: Action,
-    client: &Arc<TeamsClient>,
-    tx: &mpsc::UnboundedSender<AppEvent>,
-    app: &mut App,
-) -> Result<()> {
+fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
     match action {
         Action::Quit => {
             app.should_quit = true;
         }
         Action::Refresh => {
-            let chat_id = app.selected_chat_id();
-            spawn_refresh(client.clone(), tx.clone(), chat_id);
+            if ctx.client.is_none() {
+                app.toast(ToastKind::Info, "Demo", "there is nothing to refresh from");
+                return Ok(());
+            }
+            app.busy = true;
+            app.status = "refreshing".to_string();
+            ctx.refresh();
+            if let Some(chat_id) = app.selected_chat_id() {
+                request_latest(app, ctx, chat_id);
+            }
         }
+        Action::SelectionMoved => {
+            // The cached history is already on screen; the fetch waits
+            // for the selection to settle.
+            app.pending_load = Some(Instant::now() + SELECT_SETTLE);
+        }
+        Action::LoadOlder => request_older(app, ctx),
         Action::Send(text) => {
             let Some(chat_id) = app.selected_chat_id() else {
-                app.error = Some("select a chat first".into());
+                app.fail("select a chat first");
                 return Ok(());
             };
-            spawn_send(client.clone(), tx.clone(), chat_id, text);
+            let id = app.enqueue(chat_id.clone(), text.clone());
+            match &ctx.client {
+                Some(client) => spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, text),
+                None => {
+                    // The demo "sends" after a believable pause.
+                    let tx = ctx.tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(650)).await;
+                        let message = boomslang::tui::demo::sent(&text, id);
+                        drop(tx.send(AppEvent::Sent(id, chat_id, Box::new(message))));
+                    });
+                }
+            }
         }
         Action::OpenChat(chat_id) => {
-            if let Some(index) = app.chats.iter().position(|c| c.id == chat_id) {
-                app.selected = index;
+            if let Some(index) = app.chats().iter().position(|c| c.id == chat_id) {
+                app.filter = None;
+                app.select(index);
                 app.focus = Focus::Messages;
-                spawn_messages(client.clone(), tx.clone(), chat_id);
+                request_latest(app, ctx, chat_id);
             } else {
-                app.error = Some(boomslang::error::Error::NotFound(chat_id).to_string());
+                app.fail(boomslang::error::Error::NotFound(chat_id).to_string());
             }
         }
         Action::Logout => {
+            let Some(client) = &ctx.client else {
+                app.toast(ToastKind::Info, "Demo", "there is no account to sign out of");
+                return Ok(());
+            };
             client.sign_out()?;
-            drop(tx.send(AppEvent::Notice(
-                "signed out — the cached token was removed".into(),
-            )));
+            app.cache.clear();
+            if let Some(path) = &ctx.cache_path {
+                boomslang::cache::remove(path)?;
+            }
+            // Nothing to save: the file was just removed on purpose.
+            app.cache.take_dirty();
+            app.toast(
+                ToastKind::Success,
+                "Signed out",
+                "the cached token and messages were removed",
+            );
+            app.status = "signed out".to_string();
         }
         Action::Call(user_id) => {
-            spawn_call(client.clone(), tx.clone(), user_id);
+            let Some(client) = &ctx.client else {
+                app.toast(ToastKind::Info, "Demo", "calls need a real account");
+                return Ok(());
+            };
+            app.busy = true;
+            app.status = "calling".to_string();
+            spawn_call(client.clone(), ctx.tx.clone(), user_id);
         }
+        Action::Help => open_overlay(app, Overlay::Help),
+        Action::Search => start_search(app),
+        Action::NextUnread => {
+            if app.select_next_unread() {
+                app.pending_load = Some(Instant::now());
+            } else {
+                app.toast(ToastKind::Success, "All caught up", "nothing unread");
+            }
+        }
+        Action::Theme(name) => {
+            let theme = match name {
+                None => theme::next(&app.theme),
+                Some(name) => match theme::named(&name) {
+                    Some(theme) => theme,
+                    None => {
+                        app.fail(format!("no theme called “{name}”"));
+                        return Ok(());
+                    }
+                },
+            };
+            app.set_theme(theme);
+        }
+        Action::Motion(level) => {
+            app.motion = level.as_deref().map_or_else(|| app.motion.next(), Motion::parse);
+            app.toast(
+                ToastKind::Info,
+                format!("Motion · {}", app.motion.name()),
+                match app.motion {
+                    Motion::Full => "everything moves",
+                    Motion::Reduced => "transitions only",
+                    Motion::Off => "nothing moves",
+                },
+            );
+        }
+        Action::Density => {
+            app.density = app.density.toggle();
+            app.toast(
+                ToastKind::Info,
+                format!("Density · {}", app.density.name()),
+                "z toggles it back",
+            );
+        }
+        Action::OpenLink => match app.links.last().cloned() {
+            Some(link) => {
+                if open_in_browser(&link) {
+                    app.toast(ToastKind::Success, "Opened in your browser", link);
+                } else {
+                    app.fail(format!("could not open {link}"));
+                }
+            }
+            None => app.toast(ToastKind::Info, "No link on screen", "scroll to one and press o"),
+        },
     }
     Ok(())
 }
 
-/// Turn an API failure into something worth reading in the status bar.
+/// Fetch a chat's newest page, unless a fetch is already on its way.
+fn request_latest(app: &mut App, ctx: &Ctx, chat_id: String) {
+    let Some(client) = &ctx.client else {
+        return;
+    };
+    if app.loading.insert(chat_id.clone()) {
+        spawn_messages(client.clone(), ctx.tx.clone(), chat_id);
+    }
+}
+
+/// Fetch the page above the selected chat's oldest held message.
+fn request_older(app: &mut App, ctx: &Ctx) {
+    let Some(chat_id) = app.selected_chat_id() else {
+        return;
+    };
+    let Some(client) = &ctx.client else {
+        // The demo's history starts where it starts.
+        app.cache.merge_older(&chat_id, MessagePage::default());
+        return;
+    };
+    match app.selected_history().map(|h| h.older.clone()) {
+        Some(Older::More(link)) => {
+            if app.loading_older.insert(chat_id.clone()) {
+                spawn_older(client.clone(), ctx.tx.clone(), chat_id, link);
+            }
+        }
+        // Where older history lives is learnt from the newest page.
+        Some(Older::Unknown) | None => request_latest(app, ctx, chat_id),
+        Some(Older::Done) => {}
+    }
+}
+
+/// Turn an API failure into something worth reading.
 fn describe(err: &boomslang::error::Error) -> String {
     if err.needs_reauth() {
         format!("{err} — sign in again with \"boomslang login\"")
@@ -586,26 +1145,152 @@ fn describe(err: &boomslang::error::Error) -> String {
     }
 }
 
+/// The ids held for a chat.
+fn held_ids(app: &App, chat_id: &str) -> HashSet<String> {
+    app.cache
+        .history(chat_id)
+        .map(|h| h.messages.iter().map(|m| m.id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// Toast (and, in the background, notify) chats that gained a message
+/// from someone else since the last refresh.
+fn announce(app: &mut App, before: &HashMap<String, Option<DateTime<Utc>>>) {
+    let me = app.me.clone();
+    let selected = app.selected_chat_id();
+    let mut news: Vec<(String, String)> = Vec::new();
+    for chat in app.chats() {
+        let Some(previous) = before.get(&chat.id) else {
+            continue;
+        };
+        let newer = match (chat.last_activity(), previous) {
+            (Some(now), Some(then)) => now > *then,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let Some(last) = chat.last_message.as_ref() else {
+            continue;
+        };
+        if !newer || last.is_event() || last.author_id() == me.as_deref() {
+            continue;
+        }
+        if Some(&chat.id) == selected.as_ref() && app.term_focused {
+            continue;
+        }
+        let label = app.label(chat);
+        let author = last.author();
+        let title = if chat.conversation_type.as_deref() == Some("oneOnOne") {
+            author
+        } else {
+            format!("{author} · {label}")
+        };
+        news.push((title, last.text().replace('\n', " ")));
+    }
+    if news.len() > 3 {
+        let summary = format!("{} chats have new messages", news.len());
+        app.toast(ToastKind::Message, summary.clone(), "press n to jump to the next");
+        if app.notify && !app.term_focused {
+            notify("boomslang", &summary);
+        }
+        return;
+    }
+    for (title, body) in news {
+        if app.notify && !app.term_focused {
+            notify(&title, &body);
+        }
+        app.toast(ToastKind::Message, title, body);
+    }
+}
+
 fn apply_event(app: &mut App, event: AppEvent) {
     match event {
+        AppEvent::Me(profile) => {
+            app.cache.set_user(&profile.id);
+            app.me = Some(profile.id);
+            app.me_name = profile.display_name;
+            // A cache from another account was just emptied.
+            app.set_chats(app.cache.chats.clone());
+        }
         AppEvent::Chats(chats) => {
+            let before: HashMap<String, Option<DateTime<Utc>>> = app
+                .chats()
+                .iter()
+                .map(|c| (c.id.clone(), c.last_activity()))
+                .collect();
+            let was_live = app.live;
             app.busy = false;
-            app.chats = chats;
-            if app.selected >= app.chats.len() {
-                app.selected = app.chats.len().saturating_sub(1);
+            app.error = None;
+            app.live = true;
+            app.last_sync = Some(Instant::now());
+            app.set_chats(chats);
+            app.status = format!("{} chats", app.chats().len());
+            if was_live {
+                announce(app, &before);
             }
-            app.status = format!("{} chats", app.chats.len());
-        }
-        AppEvent::Messages(chat_id, messages) => {
-            app.busy = false;
-            if app.selected_chat_id().as_deref() == Some(chat_id.as_str()) {
-                app.messages = messages;
+            if app.selected_history().is_none() && app.pending_load.is_none() {
+                app.pending_load = Some(Instant::now());
             }
         }
-        AppEvent::Sent(message) => {
-            app.busy = false;
-            app.status = format!("sent {}", message.id);
-            app.messages.push(message);
+        AppEvent::Messages(chat_id, page) => {
+            app.loading.remove(&chat_id);
+            let before = held_ids(app, &chat_id);
+            app.cache.merge_latest(&chat_id, page);
+            let selected = app.selected_chat_id().as_deref() == Some(chat_id.as_str());
+            if !before.is_empty() && selected {
+                let me = app.me.clone();
+                let added: Vec<String> = app
+                    .cache
+                    .history(&chat_id)
+                    .map(|h| {
+                        h.messages
+                            .iter()
+                            .filter(|m| !before.contains(&m.id) && m.author_id() != me.as_deref())
+                            .map(|m| m.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !added.is_empty() {
+                    if app.scroll > 0 {
+                        app.new_below += added.len();
+                    }
+                    if app.notify && !app.term_focused {
+                        notify("boomslang", &format!("{} new in the open chat", added.len()));
+                    }
+                    app.freshen(added);
+                }
+            }
+            if selected && app.term_focused {
+                app.mark_selected_seen();
+            }
+        }
+        AppEvent::MessagesFailed(chat_id, message) => {
+            app.loading.remove(&chat_id);
+            app.fail(message);
+        }
+        AppEvent::Older(chat_id, page) => {
+            app.loading_older.remove(&chat_id);
+            app.cache.merge_older(&chat_id, page);
+        }
+        AppEvent::OlderFailed(chat_id, message) => {
+            app.loading_older.remove(&chat_id);
+            app.cache.forget_older(&chat_id);
+            app.fail(message);
+        }
+        AppEvent::Sent(outgoing, chat_id, message) => {
+            app.dequeue(outgoing);
+            app.status = "sent".to_string();
+            let id = message.id.clone();
+            app.cache.push_sent(&chat_id, *message);
+            app.freshen([id]);
+        }
+        AppEvent::SendFailed(outgoing, message) => {
+            if let Some(lost) = app.dequeue(outgoing)
+                && app.compose.text().is_empty()
+            {
+                // Give the words back rather than lose them.
+                app.compose.set(&lost.text);
+            }
+            app.fail(format!("not sent: {message}"));
         }
         AppEvent::Presence(presences) => {
             for presence in presences {
@@ -618,31 +1303,36 @@ fn apply_event(app: &mut App, event: AppEvent) {
         AppEvent::Call(call) => {
             app.busy = false;
             app.status = format!("call {} is {}", call.id, call.state());
+            app.toast(ToastKind::Info, "Call", app.status.clone());
         }
         AppEvent::Failed(message) => {
             app.busy = false;
-            app.error = Some(message);
-        }
-        AppEvent::Notice(message) => {
-            app.busy = false;
-            app.status = message;
+            app.fail(message);
         }
     }
 }
 
-fn spawn_refresh(
-    client: Arc<TeamsClient>,
-    tx: mpsc::UnboundedSender<AppEvent>,
-    chat_id: Option<String>,
-) {
+fn spawn_me(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>) {
+    tokio::spawn(async move {
+        // Without it, chats still work; they just name you too.
+        if let Ok(profile) = client.me().await {
+            drop(tx.send(AppEvent::Me(profile)));
+        }
+    });
+}
+
+fn spawn_refresh(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>) {
     tokio::spawn(async move {
         match client.chats().await {
             Ok(chats) => {
-                let ids: Vec<String> = chats
+                let mut ids: Vec<String> = chats
                     .iter()
-                    .flat_map(|chat| chat.members.iter().filter_map(|m| m.id.clone()))
-                    .take(20)
+                    .flat_map(|chat| chat.members.iter().filter_map(|m| m.user_id.clone()))
                     .collect();
+                ids.sort();
+                ids.dedup();
+                // getPresencesByUserId takes at most 650 ids per call.
+                ids.truncate(650);
                 drop(tx.send(AppEvent::Chats(chats)));
                 if !ids.is_empty()
                     && let Ok(presences) = client.presences(&ids).await
@@ -652,17 +1342,6 @@ fn spawn_refresh(
             }
             Err(err) => {
                 drop(tx.send(AppEvent::Failed(describe(&err))));
-                return;
-            }
-        }
-        if let Some(id) = chat_id {
-            match client.messages(&id).await {
-                Ok(messages) => {
-                    drop(tx.send(AppEvent::Messages(id, messages)));
-                }
-                Err(err) => {
-                    drop(tx.send(AppEvent::Failed(describe(&err))));
-                }
             }
         }
     });
@@ -674,32 +1353,42 @@ fn spawn_messages(
     chat_id: String,
 ) {
     tokio::spawn(async move {
-        match client.messages(&chat_id).await {
-            Ok(messages) => {
-                drop(tx.send(AppEvent::Messages(chat_id, messages)));
-            }
-            Err(err) => {
-                drop(tx.send(AppEvent::Failed(describe(&err))));
-            }
-        }
+        let event = match client.messages(&chat_id).await {
+            Ok(page) => AppEvent::Messages(chat_id, page),
+            Err(err) => AppEvent::MessagesFailed(chat_id, describe(&err)),
+        };
+        drop(tx.send(event));
+    });
+}
+
+fn spawn_older(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    chat_id: String,
+    link: String,
+) {
+    tokio::spawn(async move {
+        let event = match client.older_messages(&link).await {
+            Ok(page) => AppEvent::Older(chat_id, page),
+            Err(err) => AppEvent::OlderFailed(chat_id, describe(&err)),
+        };
+        drop(tx.send(event));
     });
 }
 
 fn spawn_send(
     client: Arc<TeamsClient>,
     tx: mpsc::UnboundedSender<AppEvent>,
+    outgoing: u64,
     chat_id: String,
     text: String,
 ) {
     tokio::spawn(async move {
-        match client.send_message(&chat_id, &text).await {
-            Ok(message) => {
-                drop(tx.send(AppEvent::Sent(message)));
-            }
-            Err(err) => {
-                drop(tx.send(AppEvent::Failed(describe(&err))));
-            }
-        }
+        let event = match client.send_message(&chat_id, &text).await {
+            Ok(message) => AppEvent::Sent(outgoing, chat_id, Box::new(message)),
+            Err(err) => AppEvent::SendFailed(outgoing, describe(&err)),
+        };
+        drop(tx.send(event));
     });
 }
 
@@ -729,6 +1418,92 @@ mod tests {
         assert!(matches!(command_action("/quit"), Action::Quit));
         assert!(matches!(command_action("/refresh"), Action::Refresh));
         assert!(matches!(command_action("/logout"), Action::Logout));
+    }
+
+    #[test]
+    fn theme_and_motion_commands_carry_their_choice() {
+        assert!(matches!(command_action("/theme synthwave"), Action::Theme(Some(t)) if t == "synthwave"));
+        assert!(matches!(command_action("/motion off"), Action::Motion(Some(m)) if m == "off"));
+        assert!(matches!(command_action("/density"), Action::Density));
+        assert!(matches!(command_action("/help"), Action::Help));
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn app_with_chats() -> App {
+        let mut app = App::default();
+        app.set_chats(
+            ["alpha", "beta", "gamma"]
+                .iter()
+                .map(|id| Chat {
+                    id: (*id).into(),
+                    topic: Some((*id).into()),
+                    ..Chat::default()
+                })
+                .collect(),
+        );
+        app
+    }
+
+    #[test]
+    fn typing_q_in_compose_writes_a_q() {
+        let mut app = app_with_chats();
+        app.focus = Focus::Compose;
+        for c in "quit?/r".chars() {
+            assert!(handle_key(&mut app, key(KeyCode::Char(c))).is_none());
+        }
+        assert_eq!(app.compose.text(), "quit?/r");
+        assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn enter_sends_and_alt_enter_breaks_the_line() {
+        let mut app = app_with_chats();
+        app.focus = Focus::Compose;
+        handle_key(&mut app, key(KeyCode::Char('a')));
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        handle_key(&mut app, key(KeyCode::Char('b')));
+        match handle_key(&mut app, key(KeyCode::Enter)) {
+            Some(Action::Send(text)) => assert_eq!(text, "a\nb"),
+            other => panic!("expected a send, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_search_filters_as_you_type() {
+        let mut app = app_with_chats();
+        handle_key(&mut app, key(KeyCode::Char('f')));
+        assert!(app.filter_editing);
+        for c in "gam".chars() {
+            handle_key(&mut app, key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.visible_chats().len(), 1);
+        assert_eq!(app.selected_chat_id().as_deref(), Some("gamma"));
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert!(app.filter.is_none());
+        assert_eq!(app.visible_chats().len(), 3);
+    }
+
+    #[test]
+    fn any_key_skips_the_splash() {
+        let mut app = app_with_chats();
+        app.motion = Motion::Reduced;
+        app.open_splash();
+        assert!(handle_key(&mut app, key(KeyCode::Char('q'))).is_none());
+        assert!(app.splash.is_none());
+        assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn a_failed_send_gives_the_words_back() {
+        let mut app = app_with_chats();
+        let id = app.enqueue("alpha".into(), "hello there".into());
+        apply_event(&mut app, AppEvent::SendFailed(id, "offline".into()));
+        assert_eq!(app.compose.text(), "hello there");
+        assert!(app.outbox.is_empty());
+        assert!(app.error.is_some());
     }
 
     #[test]
