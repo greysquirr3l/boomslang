@@ -77,7 +77,7 @@ fn svg(buf: &Buffer, theme: &Palette) -> String {
                     r#"<rect x="{}" y="{}" width="{}" height="{CH}" fill="{color}"/>"#,
                     f32::from(start) * CW,
                     f32::from(y) * CH,
-                    f32::from(x - start) * CW + 0.5,
+                    f32::from(x - start).mul_add(CW, 0.5),
                 );
             }
             let _ = cell;
@@ -119,17 +119,17 @@ fn svg(buf: &Buffer, theme: &Palette) -> String {
                 let _ = write!(
                     out,
                     r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{fill}"/>"#,
-                    px + bx * CW,
-                    py + by * CH,
-                    bw * CW + 0.3,
-                    bh * CH + 0.3
+                    f32::mul_add(bx, CW, px),
+                    f32::mul_add(by, CH, py),
+                    f32::mul_add(bw, CW, 0.3),
+                    f32::mul_add(bh, CH, 0.3)
                 );
                 continue;
             }
             let _ = write!(
                 out,
                 r#"<text x="{px}" y="{}" fill="{fill}"{weight}{style}{deco}>{}</text>"#,
-                py + CH * 0.76,
+                CH.mul_add(0.76, py),
                 escape(symbol)
             );
         }

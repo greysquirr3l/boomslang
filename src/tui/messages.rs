@@ -320,8 +320,7 @@ fn group_header(first: &ChatMessage, group: &[&ChatMessage], view: &View<'_>, mi
     let theme = view.theme;
     let when = first
         .created_at
-        .map(|t| t.with_timezone(&Local).format("%H:%M").to_string())
-        .unwrap_or_default();
+        .map_or_else(String::new, |t| t.with_timezone(&Local).format("%H:%M").to_string());
     let badges = header_badges(group, view);
     let name_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     let time_style = Style::default().fg(theme.faint);
@@ -464,39 +463,26 @@ fn skeleton(out: &mut Rendered, view: &View<'_>) {
     }
 }
 
-/// The whole pane, top to bottom.
-pub fn render(view: &View<'_>) -> Rendered {
-    let mut out = Rendered::default();
-    let theme = view.theme;
-    let muted = Style::default().fg(theme.muted);
+/// The pane for a chat with nothing in it yet.
+fn empty(out: &mut Rendered, view: &View<'_>) {
+    for _ in 0..view.height.saturating_sub(3) / 2 {
+        out.blank();
+    }
+    let text = truncate("✦ no messages yet — say hello ✦", view.width);
+    let pad = view.width.saturating_sub(text.width()) / 2;
+    let mut spans = vec![Span::raw(" ".repeat(pad))];
+    spans.extend(paint::gradient_text(
+        &text,
+        view.theme,
+        view.t * 0.1,
+        view.motion.ambient().then_some(view.t),
+        Modifier::BOLD,
+    ));
+    out.push(spans);
+}
 
-    let Some(history) = view.history.filter(|h| !h.messages.is_empty()) else {
-        if view.loading {
-            skeleton(&mut out, view);
-        } else {
-            for _ in 0..view.height.saturating_sub(3) / 2 {
-                out.blank();
-            }
-            let text = truncate("✦ no messages yet — say hello ✦", view.width);
-            let text = text.as_str();
-            let pad = view.width.saturating_sub(text.width()) / 2;
-            let mut spans = vec![Span::raw(" ".repeat(pad))];
-            spans.extend(paint::gradient_text(
-                text,
-                theme,
-                view.t * 0.1,
-                view.motion.ambient().then_some(view.t),
-                Modifier::BOLD,
-            ));
-            out.push(spans);
-        }
-        for (text, waited) in &view.outbox {
-            draw_pending(&mut out, text, *waited, view);
-        }
-        return out;
-    };
-
-    // What is above the oldest message held.
+/// What is above the oldest message held.
+fn top_line(out: &mut Rendered, history: &History, view: &View<'_>) {
     let top = if view.loading_older {
         format!("{} loading older messages", paint::spinner(view.t))
     } else if history.older == Older::Done {
@@ -508,14 +494,81 @@ pub fn render(view: &View<'_>) -> Rendered {
     let pad = view.width.saturating_sub(top.width()) / 2;
     if history.older == Older::Done && !view.loading_older {
         let mut spans = vec![Span::raw(" ".repeat(pad))];
-        spans.extend(paint::gradient_text(&top, theme, 0.0, None, Modifier::ITALIC));
+        spans.extend(paint::gradient_text(&top, view.theme, 0.0, None, Modifier::ITALIC));
         out.push(spans);
     } else {
         out.push(vec![
             Span::raw(" ".repeat(pad)),
-            Span::styled(top, muted.add_modifier(Modifier::ITALIC)),
+            Span::styled(top, Style::default().fg(view.theme.muted).add_modifier(Modifier::ITALIC)),
         ]);
     }
+}
+
+/// The rule above the first unread message.
+fn new_rule(view: &View<'_>) -> Vec<Span<'static>> {
+    let theme = view.theme;
+    let label = " NEW ";
+    let line_width = view.width.saturating_sub(label.width() + 1);
+    vec![
+        Span::styled("─".repeat(line_width), Style::default().fg(theme.danger)),
+        Span::styled(
+            label,
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.danger)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]
+}
+
+/// The run of messages from `start` that share one bubble: the same
+/// author, close together, on one day, and not across the unread rule.
+fn gather<'m>(messages: &'m [ChatMessage], start: usize, view: &View<'_>, divider_drawn: bool) -> Vec<&'m ChatMessage> {
+    let Some(first) = messages.get(start) else {
+        return Vec::new();
+    };
+    let key = first.author_id();
+    let mut group = vec![first];
+    let mut last_at = first.created_at;
+    for next in messages.iter().skip(start + 1) {
+        let same_author = !next.is_event() && next.author_id() == key && next.author() == first.author();
+        let close = matches!(
+            (last_at, next.created_at),
+            (Some(a), Some(b)) if (b - a).num_minutes() < GROUP_MINUTES
+                && a.with_timezone(&Local).date_naive() == b.with_timezone(&Local).date_naive()
+        );
+        let crosses_divider = view.divider.is_some_and(|from| {
+            !divider_drawn
+                && next.created_at.is_some_and(|c| c > from)
+                && next.author_id() != view.me
+        });
+        if !same_author || !close || crosses_divider {
+            break;
+        }
+        group.push(next);
+        last_at = next.created_at;
+    }
+    group
+}
+
+/// The whole pane, top to bottom.
+pub fn render(view: &View<'_>) -> Rendered {
+    let mut out = Rendered::default();
+    let theme = view.theme;
+
+    let Some(history) = view.history.filter(|h| !h.messages.is_empty()) else {
+        if view.loading {
+            skeleton(&mut out, view);
+        } else {
+            empty(&mut out, view);
+        }
+        for (text, waited) in &view.outbox {
+            draw_pending(&mut out, text, *waited, view);
+        }
+        return out;
+    };
+
+    top_line(&mut out, history, view);
 
     let mut last_day: Option<NaiveDate> = None;
     let mut divider_drawn = false;
@@ -539,18 +592,7 @@ pub fn render(view: &View<'_>) -> Rendered {
         {
             divider_drawn = true;
             out.blank();
-            let label = " NEW ";
-            let line_width = view.width.saturating_sub(label.width() + 1);
-            out.push(vec![
-                Span::styled("─".repeat(line_width), Style::default().fg(theme.danger)),
-                Span::styled(
-                    label,
-                    Style::default()
-                        .fg(theme.bg)
-                        .bg(theme.danger)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]);
+            out.push(new_rule(view));
         }
 
         if message.is_event() {
@@ -563,36 +605,10 @@ pub fn render(view: &View<'_>) -> Rendered {
             continue;
         }
 
-        // Gather the run of messages that share this bubble.
-        let key = message.author_id().map(str::to_string);
-        let mut group: Vec<&ChatMessage> = vec![message];
-        let mut last_at = message.created_at;
-        let mut j = i + 1;
-        while let Some(next) = messages.get(j) {
-            let same_author = !next.is_event()
-                && next.author_id().map(str::to_string) == key
-                && next.author() == message.author();
-            let close = matches!(
-                (last_at, next.created_at),
-                (Some(a), Some(b)) if (b - a).num_minutes() < GROUP_MINUTES
-                    && a.with_timezone(&Local).date_naive() == b.with_timezone(&Local).date_naive()
-            );
-            let crosses_divider = view.divider.is_some_and(|from| {
-                !divider_drawn
-                    && next.created_at.is_some_and(|c| c > from)
-                    && next.author_id() != view.me
-            });
-            if !same_author || !close || crosses_divider {
-                break;
-            }
-            group.push(next);
-            last_at = next.created_at;
-            j += 1;
-        }
-
+        let group = gather(messages, i, view, divider_drawn);
         out.blank();
         draw_group(&mut out, &group, view);
-        i = j;
+        i += group.len().max(1);
     }
 
     for (text, waited) in &view.outbox {
