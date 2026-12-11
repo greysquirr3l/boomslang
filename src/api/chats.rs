@@ -34,6 +34,10 @@ pub struct Viewpoint {
     /// The newest message Teams has recorded as read, on any device.
     #[serde(rename = "lastMessageReadDateTime", default)]
     pub last_read: Option<DateTime<Utc>>,
+    /// Whether the signed-in person has hidden the chat. Teams shows it
+    /// again by itself when a message is sent in it.
+    #[serde(default)]
+    pub is_hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -49,10 +53,13 @@ pub struct ChatMember {
     pub display_name: Option<String>,
     #[serde(rename = "userPrincipalName", default)]
     pub principal_name: Option<String>,
+    /// The member's home tenant, which hiding a chat has to name.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
 }
 
 /// A message inside a chat.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub id: String,
@@ -191,7 +198,7 @@ impl ChatMessage {
     }
 
     /// Whether the text changed after it was sent.
-    pub fn is_edited(&self) -> bool {
+    pub const fn is_edited(&self) -> bool {
         self.edited_at.is_some() && self.deleted_at.is_none()
     }
 
@@ -279,8 +286,7 @@ impl ChatMessage {
                 let duration = detail
                     .get("callDuration")
                     .and_then(serde_json::Value::as_str)
-                    .map(describe_duration)
-                    .unwrap_or_default();
+                    .map_or_else(String::new, describe_duration);
                 if duration.is_empty() {
                     "📞 Call ended".to_string()
                 } else {
@@ -348,7 +354,9 @@ impl ChatMessage {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(&format!("[file: {label}]"));
+            text.push_str("[file: ");
+            text.push_str(&label);
+            text.push(']');
         }
         text
     }
@@ -469,24 +477,20 @@ fn decode_entities(input: &str) -> String {
                 "quot" => Some('"'),
                 "apos" => Some('\''),
                 _ => entity.strip_prefix('#').and_then(|num| {
-                    let code = match num.strip_prefix(['x', 'X']) {
-                        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-                        None => num.parse().ok(),
-                    };
+                    let code = num
+                        .strip_prefix(['x', 'X'])
+                        .map_or_else(|| num.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok());
                     code.and_then(char::from_u32)
                 }),
             };
             ch.map(|c| (c, end))
         });
-        match decoded {
-            Some((ch, end)) => {
-                out.push(ch);
-                rest = &tail[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &tail[1..];
-            }
+        if let Some((ch, end)) = decoded {
+            out.push(ch);
+            rest = tail.get(end + 1..).unwrap_or_default();
+        } else {
+            out.push('&');
+            rest = tail.get(1..).unwrap_or_default();
         }
     }
     out.push_str(rest);
@@ -526,6 +530,22 @@ impl Chat {
         // With no read marker at all there is nothing to compare against;
         // calling everything unread would be noise.
         seen.is_some_and(|seen| activity > seen)
+    }
+
+    /// Whether the signed-in person has hidden the chat.
+    pub fn is_hidden(&self) -> bool {
+        self.viewpoint.as_ref().is_some_and(|v| v.is_hidden)
+    }
+
+    /// The membership of a user in this chat.
+    pub fn member(&self, user_id: &str) -> Option<&ChatMember> {
+        self.members.iter().find(|m| m.user_id.as_deref() == Some(user_id))
+    }
+
+    /// Whether a person can leave the chat. A one-on-one chat has no way
+    /// out; it can only be hidden.
+    pub fn can_leave(&self) -> bool {
+        self.conversation_type.as_deref() != Some("oneOnOne")
     }
 
     /// The other person in a one-on-one chat.
@@ -600,6 +620,20 @@ struct SendInner {
     content: String,
 }
 
+/// A user as hiding a chat names them: Graph's `teamworkUserIdentity`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserIdentity {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct HideBody<'a> {
+    user: &'a UserIdentity,
+}
+
 /// Chat operations. Each one maps onto a documented Graph endpoint.
 pub struct Chats<'a> {
     graph: &'a GraphClient,
@@ -655,6 +689,26 @@ impl<'a> Chats<'a> {
             messages: page.value,
             older: page.next_link,
         })
+    }
+
+    /// `POST /chats/{chat-id}/hideForUser` or `unhideForUser` — hide the
+    /// chat from the signed-in person's list, or show it again. Delegated
+    /// callers can only do this for themselves. Needs `Chat.ReadWrite`.
+    pub async fn set_hidden(&self, chat_id: &str, user: &UserIdentity, hidden: bool) -> Result<()> {
+        let verb = if hidden { "hideForUser" } else { "unhideForUser" };
+        let body = HideBody { user };
+        self.graph
+            .post_no_content(&format!("/chats/{chat_id}/{verb}"), &body)
+            .await
+    }
+
+    /// `DELETE /chats/{chat-id}/members/{membership-id}` — with the
+    /// signed-in person's own membership, leave the chat. Needs
+    /// `ChatMember.ReadWrite`, which takes an administrator's consent.
+    pub async fn remove_member(&self, chat_id: &str, membership_id: &str) -> Result<()> {
+        self.graph
+            .delete(&format!("/chats/{chat_id}/members/{membership_id}"))
+            .await
     }
 
     /// `POST /chats/{chat-id}/messages` — send a plain-text message.
@@ -781,6 +835,7 @@ mod tests {
             user_id: Some(id.into()),
             display_name: Some(name.into()),
             principal_name: None,
+            tenant_id: None,
         };
         let chat = Chat {
             id: "c1".into(),
@@ -816,10 +871,32 @@ mod tests {
                 user_id: Some("u1".into()),
                 display_name: Some("Ada".into()),
                 principal_name: None,
+                tenant_id: None,
             }],
             ..Chat::default()
         };
         assert_eq!(chat.label(), "Ada");
+    }
+
+    #[test]
+    fn the_hide_body_names_the_user_and_tenant(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let user = UserIdentity { id: "u1".into(), tenant_id: Some("t1".into()) };
+        let json = serde_json::to_value(HideBody { user: &user })?;
+        assert_eq!(json, serde_json::json!({"user": {"id": "u1", "tenantId": "t1"}}));
+        Ok(())
+    }
+
+    #[test]
+    fn a_hidden_chat_is_read_from_its_viewpoint(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let chat: Chat = serde_json::from_str(
+            r#"{"id":"c1","viewpoint":{"isHidden":true,"lastMessageReadDateTime":null}}"#,
+        )?;
+        assert!(chat.is_hidden());
+        let shown: Chat = serde_json::from_str(r#"{"id":"c2","viewpoint":{}}"#)?;
+        assert!(!shown.is_hidden());
+        Ok(())
     }
 
     #[test]
@@ -833,6 +910,7 @@ mod tests {
                 user_id: Some("u1".into()),
                 display_name: Some("Ada".into()),
                 principal_name: None,
+                tenant_id: None,
             }],
             ..Chat::default()
         };

@@ -168,9 +168,33 @@ impl MessageCache {
                     || a.topic != b.topic
                     || a.members != b.members
                     || a.last_activity() != b.last_activity()
+                    || a.is_hidden() != b.is_hidden()
             });
         self.chats = chats;
         self.dirty |= changed;
+    }
+
+    /// Mark a chat hidden or shown. Returns whether the chat was held.
+    pub fn set_hidden(&mut self, chat_id: &str, hidden: bool) -> bool {
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {
+            return false;
+        };
+        chat.viewpoint
+            .get_or_insert(crate::api::chats::Viewpoint {
+                last_read: None,
+                is_hidden: false,
+            })
+            .is_hidden = hidden;
+        self.dirty = true;
+        true
+    }
+
+    /// Forget a chat and its history, as after leaving it.
+    pub fn remove_chat(&mut self, chat_id: &str) {
+        self.chats.retain(|c| c.id != chat_id);
+        self.histories.remove(chat_id);
+        self.seen.remove(chat_id);
+        self.dirty = true;
     }
 
     /// Merge the newest page of a chat. Returns whether anything changed.
@@ -243,6 +267,15 @@ impl MessageCache {
 
     /// Serialise for disk, keeping only the newest messages of each chat.
     pub fn to_json(&self) -> Result<String> {
+        #[derive(Serialize)]
+        struct OnDisk<'a> {
+            format: u32,
+            user_id: &'a Option<String>,
+            chats: &'a [Chat],
+            histories: HashMap<&'a String, History>,
+            seen: &'a HashMap<String, DateTime<Utc>>,
+        }
+
         let histories: HashMap<&String, History> = self
             .histories
             .iter()
@@ -259,15 +292,6 @@ impl MessageCache {
                 (id, History { messages, older })
             })
             .collect();
-
-        #[derive(Serialize)]
-        struct OnDisk<'a> {
-            format: u32,
-            user_id: &'a Option<String>,
-            chats: &'a [Chat],
-            histories: HashMap<&'a String, History>,
-            seen: &'a HashMap<String, DateTime<Utc>>,
-        }
 
         Ok(serde_json::to_string(&OnDisk {
             format: FORMAT,
@@ -313,7 +337,7 @@ mod tests {
             "createdDateTime": Utc.with_ymd_and_hms(2026, 12, 10, 12, minute, 0).single(),
             "body": { "contentType": "text", "content": id },
         }))
-        .expect("a message")
+        .unwrap_or_else(|_| ChatMessage { id: id.into(), ..ChatMessage::default() })
     }
 
     /// A page as Graph returns it: newest first.
@@ -327,8 +351,7 @@ mod tests {
     fn ids(cache: &MessageCache, chat: &str) -> Vec<String> {
         cache
             .history(chat)
-            .map(|h| h.messages.iter().map(|m| m.id.clone()).collect())
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |h| h.messages.iter().map(|m| m.id.clone()).collect())
     }
 
     #[test]
@@ -414,7 +437,7 @@ mod tests {
         cache.set_user("me");
         assert_eq!(ids(&cache, "c"), ["a"]);
         cache.set_user("someone-else");
-        assert!(ids(&cache, "c").is_empty());
+        assert_eq!(ids(&cache, "c"), Vec::<String>::new());
     }
 
     #[test]

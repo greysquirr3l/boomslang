@@ -34,6 +34,7 @@ fn member(id: &str, name: &str) -> ChatMember {
         user_id: Some(id.into()),
         display_name: Some(name.into()),
         principal_name: None,
+        tenant_id: None,
     }
 }
 
@@ -51,15 +52,16 @@ fn message(id: &str, (uid, name): (&str, &str), at: DateTime<Utc>, html: &str) -
     }
 }
 
-/// A made-up workspace: four people, nine chats, and a conversation that
-/// shows off every kind of message the client draws.
-pub fn workspace() -> App {
-    let now = Utc::now();
+const ADA: (&str, &str) = ("u-ada", "Ada Lovelace");
+const GRACE: (&str, &str) = ("u-grace", "Grace Hopper");
+const LINUS: (&str, &str) = ("u-linus", "Linus Okafor");
+const SAM: (&str, &str) = (ME, "Sam Rivera");
+
+/// The Platform Guild conversation, oldest first: one of every kind of
+/// message the client draws.
+fn conversation(now: DateTime<Utc>) -> Vec<ChatMessage> {
     let ago = |minutes: i64| now - Span::minutes(minutes);
-    let ada = ("u-ada", "Ada Lovelace");
-    let grace = ("u-grace", "Grace Hopper");
-    let linus = ("u-linus", "Linus Okafor");
-    let me = (ME, "Sam Rivera");
+    let (ada, grace, linus, me) = (ADA, GRACE, LINUS, SAM);
 
     let mut react = message("m5", grace, ago(31), "<p>Shipped it 🚀 the canary is green across all three regions</p>");
     react.reactions = vec![
@@ -99,7 +101,7 @@ pub fn workspace() -> App {
         "callDuration": "PT23M4S"
     }));
 
-    let messages = vec![
+    vec![
         message("m1", ada, now - Span::hours(26), "<p>Morning all — migration dry run starts at ten.</p>"),
         message("m2", grace, ago(48), "<p>Dry run finished. Two warnings, both cosmetic.</p>"),
         message("m3", me, ago(46), "<p>Nice. I'll fold the fixes into the release branch :)</p>"),
@@ -109,16 +111,23 @@ pub fn workspace() -> App {
         message("m8", me, ago(8), "<p>On it — will post the plan here within the hour.</p>"),
         reply,
         urgent,
-    ];
+    ]
+}
+
+/// The chat list, newest first, with `last` as the Platform Guild's
+/// latest message.
+fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
+    let ago = |minutes: i64| now - Span::minutes(minutes);
+    let (ada, grace, linus, me) = (ADA, GRACE, LINUS, SAM);
 
     let platform = Chat {
         id: "c-platform".into(),
         topic: Some("Platform Guild".into()),
         conversation_type: Some("group".into()),
         members: vec![member("u-ada", ada.1), member("u-grace", grace.1), member("u-linus", linus.1), member(ME, me.1)],
-        last_message: messages.last().cloned(),
+        last_message: last,
         last_updated: Some(ago(3)),
-        viewpoint: Some(Viewpoint { last_read: Some(ago(20)) }),
+        viewpoint: Some(Viewpoint { last_read: Some(ago(20)), is_hidden: false }),
     };
     let one = |id: &str, (uid, name): (&str, &str), minutes: i64, text: &str, read: i64| Chat {
         id: id.into(),
@@ -127,7 +136,7 @@ pub fn workspace() -> App {
         members: vec![member(uid, name), member(ME, me.1)],
         last_message: Some(message(&format!("{id}-last"), (uid, name), ago(minutes), text)),
         last_updated: Some(ago(minutes)),
-        viewpoint: Some(Viewpoint { last_read: Some(ago(read)) }),
+        viewpoint: Some(Viewpoint { last_read: Some(ago(read)), is_hidden: false }),
     };
     let group = |id: &str, topic: &str, kind: &str, minutes: i64, from: (&str, &str), text: &str| Chat {
         id: id.into(),
@@ -136,10 +145,10 @@ pub fn workspace() -> App {
         members: vec![member(from.0, from.1), member(ME, me.1)],
         last_message: Some(message(&format!("{id}-last"), from, ago(minutes), text)),
         last_updated: Some(ago(minutes)),
-        viewpoint: Some(Viewpoint { last_read: Some(ago(minutes - 1)) }),
+        viewpoint: Some(Viewpoint { last_read: Some(ago(minutes - 1)), is_hidden: false }),
     };
 
-    let chats = vec![
+    vec![
         platform,
         one("c-ada", ada, 6, "<p>can you review my PR before lunch?</p>", 30),
         group("c-design", "Design Crit", "group", 40, grace, "<p>new mocks are up in figma</p>"),
@@ -149,7 +158,15 @@ pub fn workspace() -> App {
         one("c-grace", grace, 1500, "<p>see you at the offsite</p>", 0),
         group("c-coffee", "Coffee ☕", "group", 3000, grace, "<p>the new grinder is in</p>"),
         group("c-infra", "Infra Budget Q3", "meeting", 9000, linus, "<p>approved</p>"),
-    ];
+    ]
+}
+
+/// A made-up workspace: four people, nine chats, and a conversation that
+/// shows off every kind of message the client draws.
+pub fn workspace() -> App {
+    let now = Utc::now();
+    let messages = conversation(now);
+    let chats = chat_list(now, messages.last().cloned());
 
     let mut cache = MessageCache::new();
     cache.set_user(ME);
@@ -165,13 +182,13 @@ pub fn workspace() -> App {
     );
     let mut app = App::new(cache);
     app.me = Some(ME.into());
-    app.me_name = Some(me.1.into());
+    app.me_name = Some(SAM.1.into());
     app.live = true;
     app.set_chats(chats);
     app.selected = 0;
     app.focus = Focus::Messages;
     app.last_sync = Some(Instant::now());
-    app.divider = Some(("c-platform".into(), ago(20)));
+    app.divider = Some(("c-platform".into(), now - Span::minutes(20)));
     app.status = "9 chats".into();
     for (id, status) in [
         ("u-ada", "Available"),
@@ -223,8 +240,7 @@ pub fn incoming(app: &App, step: usize) -> Option<(Vec<Chat>, String, MessagePag
     let mut page: Vec<ChatMessage> = app
         .cache
         .history(chat_id)
-        .map(|h| h.messages.iter().rev().take(20).cloned().collect())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |h| h.messages.iter().rev().take(20).cloned().collect());
     page.insert(0, new);
     Some((
         chats,
@@ -238,10 +254,12 @@ pub fn incoming(app: &App, step: usize) -> Option<(Vec<Chat>, String, MessagePag
 
 /// The message Graph would hand back for something you sent.
 pub fn sent(text: &str, step: u64) -> ChatMessage {
-    let html: String = text
-        .split('\n')
-        .map(|line| format!("<p>{}</p>", line.replace('&', "&amp;").replace('<', "&lt;")))
-        .collect();
+    let mut html = String::new();
+    for line in text.split('\n') {
+        html.push_str("<p>");
+        html.push_str(&line.replace('&', "&amp;").replace('<', "&lt;"));
+        html.push_str("</p>");
+    }
     message(&format!("sent-{step}"), (ME, name_of(ME)), Utc::now(), &html)
 }
 
@@ -261,7 +279,11 @@ mod tests {
     fn incoming_messages_join_the_conversation() {
         let mut app = workspace();
         for step in 0..SCRIPT.len() {
-            let (chats, chat_id, page) = incoming(&app, step).expect("a scripted line");
+            let next = incoming(&app, step);
+            assert!(next.is_some(), "no scripted line at step {step}");
+            let Some((chats, chat_id, page)) = next else {
+                return;
+            };
             app.set_chats(chats);
             assert!(app.cache.merge_latest(&chat_id, page));
         }

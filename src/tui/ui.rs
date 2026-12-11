@@ -13,7 +13,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Margin, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+    Block, BorderType, Borders, Clear, Padding, Paragraph, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, Wrap,
 };
 use cornichon::adapters::ratatui::keysheet::KeySheet;
 use cornichon::adapters::ratatui::paint::{self, gradient_text};
@@ -24,7 +25,8 @@ use cornichon::adapters::ratatui::transition::Transition;
 use cornichon::{Motion, Palette, ShortcutsGroup, ShortcutsItem};
 use unicode_width::UnicodeWidthStr;
 
-use crate::tui::app::{App, Cue, Focus, Overlay};
+use crate::api::chats::Chat;
+use crate::tui::app::{App, Confirm, Cue, Focus, Overlay};
 use crate::tui::fx;
 use crate::tui::messages::{self, View};
 use crate::tui::sidebar::{self, truncate};
@@ -37,6 +39,27 @@ pub const TAGLINE: &str = "a terminal client for Microsoft Teams";
 pub fn pane(theme: &Palette, title: &str, focused: bool, t: f32, motion: Motion) -> Block<'static> {
     let phase = if motion.ambient() { t * 0.15 } else { 0.0 };
     Pane::new(theme, title).focused(focused).phase(phase).block()
+}
+
+/// The opening screen, while the first chats load.
+fn draw_splash(frame: &mut Frame, app: &App, opened: Instant, area: Rect) {
+    let status = if app.live {
+        format!("{} chats ready", app.chats().len())
+    } else if app.chats().is_empty() {
+        "signing in and fetching your chats".to_string()
+    } else {
+        format!("{} chats from cache · syncing", app.chats().len())
+    };
+    let footer = format!("v{}  ·  any key to skip", env!("CARGO_PKG_VERSION"));
+    frame.render_widget(
+        &Splash::new("boomslang", &app.theme)
+            .tagline(TAGLINE)
+            .status(&status)
+            .footer(&footer)
+            .time(opened.elapsed().as_secs_f32())
+            .motion(app.motion),
+        area,
+    );
 }
 
 /// Draw the whole screen.
@@ -55,23 +78,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
 
     if let Some(opened) = app.splash {
-        let status = if app.live {
-            format!("{} chats ready", app.chats().len())
-        } else if app.chats().is_empty() {
-            "signing in and fetching your chats".to_string()
-        } else {
-            format!("{} chats from cache · syncing", app.chats().len())
-        };
-        let footer = format!("v{}  ·  any key to skip", env!("CARGO_PKG_VERSION"));
-        frame.render_widget(
-            &Splash::new("boomslang", &theme)
-                .tagline(TAGLINE)
-                .status(&status)
-                .footer(&footer)
-                .time(opened.elapsed().as_secs_f32())
-                .motion(app.motion),
-            area,
-        );
+        draw_splash(frame, app, opened, area);
         finish(frame, app, elapsed, area);
         return;
     }
@@ -115,12 +122,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         app.chats_area = Rect::default();
     }
-    let mut messages_inner = None;
-    if let Some(messages) = messages_area {
-        messages_inner = Some(draw_messages(frame, app, messages));
+    let messages_inner = if let Some(messages) = messages_area {
+        Some(draw_messages(frame, app, messages))
     } else {
         app.messages_area = Rect::default();
-    }
+        None
+    };
     draw_compose(frame, app, compose);
     draw_status(frame, app, status);
 
@@ -250,6 +257,53 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)).style(base), area);
 }
 
+/// What kind of chat it is, or who is in it, for the pane's title.
+fn chat_detail(app: &App, chat: &Chat) -> Line<'static> {
+    let theme = app.theme;
+    match chat.conversation_type.as_deref() {
+        Some("oneOnOne") => app.chat_presence(chat).map_or_else(
+            || Line::from(Span::styled(" direct ", Style::default().fg(theme.faint))),
+            |p| {
+                Line::from(vec![
+                    Span::styled(
+                        format!(" {} ", fx::presence_glyph(&p)),
+                        Style::default().fg(fx::presence_color(&p, &theme)),
+                    ),
+                    Span::styled(format!("{p} "), Style::default().fg(theme.muted)),
+                ])
+            },
+        ),
+        Some("meeting") => Line::from(Span::styled(
+            format!(" ◷ meeting · {} people ", chat.members.len()),
+            Style::default().fg(theme.info),
+        )),
+        _ => Line::from(Span::styled(
+            format!(" # group · {} people ", chat.members.len()),
+            Style::default().fg(theme.faint),
+        )),
+    }
+}
+
+/// The way back to the newest message, when scrolled away from it.
+fn scroll_hint(app: &App) -> Option<Line<'static>> {
+    if app.scroll == 0 {
+        return None;
+    }
+    let theme = app.theme;
+    let (label, style) = if app.new_below > 0 {
+        (
+            format!(" ↓ {} new · End ", app.new_below),
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        (format!(" ↓ {} more · End ", app.scroll), Style::default().fg(theme.warn))
+    };
+    Some(Line::from(Span::styled(label, style)))
+}
+
 /// Draw the conversation. Returns the pane's inner area.
 fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let theme = app.theme;
@@ -262,29 +316,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let mut block = pane(&theme, &title, focused, t, app.motion);
 
     if let Some(chat) = &chat {
-        let detail = match chat.conversation_type.as_deref() {
-            Some("oneOnOne") => app.chat_presence(chat).map_or_else(
-                || Line::from(Span::styled(" direct ", Style::default().fg(theme.faint))),
-                |p| {
-                    Line::from(vec![
-                        Span::styled(
-                            format!(" {} ", fx::presence_glyph(&p)),
-                            Style::default().fg(fx::presence_color(&p, &theme)),
-                        ),
-                        Span::styled(format!("{p} "), Style::default().fg(theme.muted)),
-                    ])
-                },
-            ),
-            Some("meeting") => Line::from(Span::styled(
-                format!(" ◷ meeting · {} people ", chat.members.len()),
-                Style::default().fg(theme.info),
-            )),
-            _ => Line::from(Span::styled(
-                format!(" # group · {} people ", chat.members.len()),
-                Style::default().fg(theme.faint),
-            )),
-        };
-        block = block.title(detail.right_aligned());
+        block = block.title(chat_detail(app, chat).right_aligned());
     }
 
     let inner = block.inner(area);
@@ -352,21 +384,8 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let mut lines: Vec<Line> = vec![Line::default(); top_pad];
     lines.extend(rendered.lines.into_iter().skip(start).take(shown));
 
-    if app.scroll > 0 {
-        let label = if app.new_below > 0 {
-            format!(" ↓ {} new · End ", app.new_below)
-        } else {
-            format!(" ↓ {} more · End ", app.scroll)
-        };
-        let style = if app.new_below > 0 {
-            Style::default()
-                .fg(theme.bg)
-                .bg(theme.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.warn)
-        };
-        block = block.title_bottom(Line::from(Span::styled(label, style)).centered());
+    if let Some(hint) = scroll_hint(app) {
+        block = block.title_bottom(hint.centered());
     }
 
     frame.render_widget(block, area);
@@ -397,10 +416,10 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.t();
     let focused = app.focus == Focus::Compose;
     let target = app.selected_chat().map(|c| app.label(c));
-    let title = match &target {
-        Some(name) => format!(" ✎ Message {} ", truncate(name, 40)),
-        None => " ✎ Message ".to_string(),
-    };
+    let title = target.as_ref().map_or_else(
+        || " ✎ Message ".to_string(),
+        |name| format!(" ✎ Message {} ", truncate(name, 40)),
+    );
     let mut block = pane(&theme, &title, focused, t, app.motion);
     if focused {
         block = block.title_bottom(
@@ -580,6 +599,9 @@ fn help_groups() -> Vec<ShortcutsGroup> {
                 ("g G", "first / last"),
                 ("f", "search chats"),
                 ("n", "next unread"),
+                ("p", "pin / unpin"),
+                ("x", "hide / show"),
+                ("X", "leave the chat"),
                 ("⏎  i", "write a message"),
             ],
         ),
@@ -631,11 +653,50 @@ fn draw_overlay(frame: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
             area
         }
         Overlay::Help => draw_help(frame, app, area),
+        Overlay::Confirm(confirm) => draw_confirm(frame, app, confirm, area),
     };
     if app.motion.ambient() {
         paint::flow_border(frame.buffer_mut(), box_area, &theme, app.t(), 1.0);
     }
     Some(box_area)
+}
+
+fn draw_confirm(frame: &mut Frame, app: &App, confirm: &Confirm, area: Rect) -> Rect {
+    let theme = app.theme;
+    let width: u16 = 60;
+    let inner_width = usize::from(width.saturating_sub(4)).max(1);
+    let body = Style::default().bg(theme.panel);
+    let lines = vec![
+        Line::from(Span::styled(
+            truncate(&confirm.title, inner_width),
+            body.fg(theme.text).add_modifier(Modifier::BOLD),
+        )),
+        Line::default(),
+        Line::from(Span::styled(confirm.detail.clone(), body.fg(theme.muted))),
+        Line::default(),
+        Line::from(vec![
+            Span::styled(" y ", Style::default().fg(theme.bg).bg(theme.danger).add_modifier(Modifier::BOLD)),
+            Span::styled(" yes    ", body.fg(theme.text)),
+            Span::styled(" n ", Style::default().fg(theme.bg).bg(theme.faint).add_modifier(Modifier::BOLD)),
+            Span::styled(" Esc  no", body.fg(theme.muted)),
+        ]),
+    ];
+    // Word wrapping can take a line or two more than the plain division.
+    let detail_rows = confirm.detail.width().div_ceil(inner_width) + 1;
+    let height = u16::try_from(detail_rows + 4 + 2).unwrap_or(12);
+    let box_area = centered(area, width, height);
+    frame.render_widget(Clear, box_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.danger))
+        .style(body)
+        .padding(Padding::horizontal(1));
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: true }).block(block),
+        box_area,
+    );
+    box_area
 }
 
 fn draw_help(frame: &mut Frame, app: &App, area: Rect) -> Rect {
@@ -795,6 +856,20 @@ mod tests {
         let text = screen(&mut a, 120, 40);
         assert!(text.contains("keys"), "{text}");
         assert!(text.contains("next unread"), "{text}");
+    }
+
+    #[test]
+    fn the_leave_question_draws() {
+        let mut a = app();
+        a.motion = Motion::Off;
+        a.overlay = Overlay::Confirm(Confirm {
+            title: "Leave Platform ops?".into(),
+            detail: "You'll stop getting its messages.".into(),
+            then: crate::tui::app::Confirmed::Leave("c".into()),
+        });
+        let text = screen(&mut a, 100, 30);
+        assert!(text.contains("Leave Platform ops?"), "{text}");
+        assert!(text.contains("yes"), "{text}");
     }
 
     #[test]

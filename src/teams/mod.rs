@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::api::calls::{Call, Calls};
-use crate::api::chats::{Chat, ChatMessage, Chats, MessagePage, Profile};
+use crate::api::chats::{Chat, ChatMessage, Chats, MessagePage, Profile, UserIdentity};
 use crate::api::graph::GraphClient;
 use crate::api::presence::{Presence, UserPresence};
 use crate::auth::app_token::AppTokenSource;
@@ -230,7 +230,7 @@ impl TeamsClient {
         let chats = Chats::new(&self.graph, self.config.ui.page_size);
         if self.previews.load(Ordering::Relaxed) {
             match chats.list(true).await {
-                Err(Error::Api { status: 400, .. }) => {
+                Err(Error::Api { status: 400, code: _, message: _ }) => {
                     self.previews.store(false, Ordering::Relaxed);
                 }
                 other => return other,
@@ -282,6 +282,32 @@ impl TeamsClient {
     pub async fn send_message(&self, chat_id: &str, content: &str) -> Result<ChatMessage> {
         Chats::new(&self.graph, self.config.ui.page_size)
             .send(chat_id, content)
+            .await
+    }
+
+    /// Hides a chat from the signed-in person's list, or shows it again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 403 when the session lacks
+    /// `Chat.ReadWrite`.
+    pub async fn set_chat_hidden(&self, chat_id: &str, user: &UserIdentity, hidden: bool) -> Result<()> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .set_hidden(chat_id, user, hidden)
+            .await
+    }
+
+    /// Leaves a chat by removing the signed-in person's own membership.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 403 when the session lacks
+    /// `ChatMember.ReadWrite`.
+    pub async fn leave_chat(&self, chat_id: &str, membership_id: &str) -> Result<()> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .remove_member(chat_id, membership_id)
             .await
     }
 

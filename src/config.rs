@@ -6,18 +6,20 @@ use crate::auth::types::Redacted;
 use crate::error::{Error, Result};
 
 /// Scopes requested on first sign-in. Least-privileged set for the
-/// Graph surface boomslang uses: read chats, send chat messages, read
-/// presence, read the signed-in user.
+/// Graph surface boomslang uses: read and hide chats, send chat messages,
+/// read presence, read the signed-in user.
 ///
-/// `Chat.ReadWrite` is deliberately absent: `Chat.Read` covers reading
-/// messages and `ChatMessage.Send` covers sending, so consent stays narrow.
-/// Add it yourself if you widen the client.
+/// `Chat.ReadWrite` replaces `Chat.Read` rather than joining it: hiding a
+/// chat needs it, and it covers reading. Every scope here can be granted
+/// by the user alone. Anything that needs an administrator's consent —
+/// `ChatMember.ReadWrite`, which leaving a chat takes — stays out, so a
+/// first sign-in never stops at "needs admin approval".
 pub const DEFAULT_SCOPES: &[&str] = &[
     "offline_access",
     "openid",
     "profile",
     "User.Read",
-    "Chat.Read",
+    "Chat.ReadWrite",
     "ChatMessage.Send",
     "Presence.Read.All",
 ];
@@ -469,11 +471,14 @@ mod tests {
 
     #[test]
     fn the_default_scopes_stay_narrow() {
-        assert!(DEFAULT_SCOPES.contains(&"Chat.Read"));
+        assert!(DEFAULT_SCOPES.contains(&"Chat.ReadWrite"));
         assert!(DEFAULT_SCOPES.contains(&"ChatMessage.Send"));
         assert!(DEFAULT_SCOPES.contains(&"Presence.Read.All"));
-        // Chat.ReadWrite would widen consent beyond what the client uses.
-        assert!(!DEFAULT_SCOPES.contains(&"Chat.ReadWrite"));
+        // Chat.ReadWrite covers reading; asking for both is noise.
+        assert!(!DEFAULT_SCOPES.contains(&"Chat.Read"));
+        // Nothing that takes an administrator's consent: a first sign-in
+        // must work for anyone.
+        assert!(!DEFAULT_SCOPES.contains(&"ChatMember.ReadWrite"));
     }
 
     #[test]
@@ -483,7 +488,7 @@ mod tests {
             Some("/xdg/boomslang".into()),
             Some("/home/someone/.config/boomslang".into()),
         );
-        assert_eq!(dirs[0], PathBuf::from("/xdg/boomslang"));
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/xdg/boomslang")));
     }
 
     #[test]
@@ -511,7 +516,7 @@ mod tests {
     }
 
     /// A directory of the test's own, empty and disposable.
-    fn temp_dir(name: &str) -> PathBuf {
+    fn temp_dir(name: &str) -> std::io::Result<PathBuf> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -519,60 +524,63 @@ mod tests {
             "boomslang-config-{name}-{}-{nanos}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
     }
 
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
     #[test]
-    fn the_session_beside_the_config_is_used() {
-        let dir = temp_dir("beside");
+    fn the_session_beside_the_config_is_used() -> TestResult {
+        let dir = temp_dir("beside")?;
         let config = dir.join("config.toml");
         let session = dir.join("session.json");
-        std::fs::write(&session, "{}").expect("session");
+        std::fs::write(&session, "{}")?;
 
         let found = find_session(&config, &[]);
         assert_eq!(found, session);
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn a_session_left_in_another_directory_is_found() {
-        let config_dir = temp_dir("config");
-        let session_dir = temp_dir("session");
+    fn a_session_left_in_another_directory_is_found() -> TestResult {
+        let config_dir = temp_dir("config")?;
+        let session_dir = temp_dir("session")?;
         let config = config_dir.join("config.toml");
         let session = session_dir.join("session.json");
-        std::fs::write(&session, "{}").expect("session");
+        std::fs::write(&session, "{}")?;
 
         let found = find_session(&config, std::slice::from_ref(&session_dir));
         assert_eq!(found, session);
         std::fs::remove_dir_all(&config_dir).ok();
         std::fs::remove_dir_all(&session_dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn a_named_config_owns_the_session_beside_it() {
-        let dir = temp_dir("named");
+    fn a_named_config_owns_the_session_beside_it() -> TestResult {
+        let dir = temp_dir("named")?;
         let path = dir.join("custom.toml");
 
-        let config = Config::load_from(&path).expect("config");
+        let config = Config::load_from(&path)?;
         assert!(config.explicit);
-        assert_eq!(
-            config.session_path().expect("session path"),
-            dir.join("session.json")
-        );
+        assert_eq!(config.session_path()?, dir.join("session.json"));
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn a_found_config_is_not_a_named_one() {
-        let config = Config::load().expect("config");
+    fn a_found_config_is_not_a_named_one() -> TestResult {
+        let config = Config::load()?;
         assert!(!config.explicit);
+        Ok(())
     }
 
     #[test]
     fn a_config_is_found_wherever_it_was_left(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let dir = temp_dir("found");
+        let dir = temp_dir("found")?;
         let path = dir.join("config.toml");
         std::fs::write(&path, "[auth]\nclient_id = \"abc\"\n")?;
 

@@ -119,6 +119,25 @@ impl GraphClient {
         Ok(value)
     }
 
+    /// POST a body to an endpoint that answers with no content, such as
+    /// `204 No Content`.
+    pub async fn post_no_content<B: Serialize + ?Sized + Send + Sync>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<()> {
+        let authorization = self.authorization().await?;
+        let resp = self
+            .http
+            .post(self.url(path))
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .json(body)
+            .send()
+            .await?;
+        let _ = Self::check(resp).await?;
+        Ok(())
+    }
+
     pub async fn post_empty<T: DeserializeOwned + Send>(&self, path: &str) -> Result<T> {
         let authorization = self.authorization().await?;
         let resp = self

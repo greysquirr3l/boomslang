@@ -11,6 +11,11 @@ use cornichon::{ColorDepth, Density, Motion, Palette, TextEditor, ToastKind, Toa
 
 use crate::api::chats::Chat;
 use crate::cache::{History, MessageCache};
+use crate::tui::fuzzy;
+
+/// Extra score for a search word found in a chat's own name rather than
+/// only among its members.
+const LABEL_PREFERENCE: i32 = 4;
 
 /// Which pane keystrokes go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +44,24 @@ pub enum Overlay {
     ChatPicker(SelectMenu),
     /// The keyboard reference.
     Help,
+    /// A question to answer before something that cannot be undone.
+    Confirm(Confirm),
+}
+
+/// What a confirmation is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirmed {
+    /// Leave the chat with this id.
+    Leave(String),
+}
+
+/// A yes-or-no question. Only `y` says yes; anything that might be typed
+/// by accident, Enter included, says no or nothing.
+#[derive(Debug, Clone)]
+pub struct Confirm {
+    pub title: String,
+    pub detail: String,
+    pub then: Confirmed,
 }
 
 /// A transition waiting for the next frame, where the area it covers is
@@ -134,6 +157,10 @@ pub struct App {
     pub filter: Option<String>,
     /// Whether keys go to the search box.
     pub filter_editing: bool,
+    /// Ids of the chats pinned to the top of the list.
+    pub pinned: Vec<String>,
+    /// Whether the pins changed since they were last written.
+    pub pins_changed: bool,
     /// The first chat row on screen.
     pub sidebar_offset: usize,
     /// Where the first chat card was drawn, for clicks.
@@ -204,6 +231,8 @@ impl App {
             next_outgoing: 0,
             filter: None,
             filter_editing: false,
+            pinned: Vec::new(),
+            pins_changed: false,
             sidebar_offset: 0,
             sidebar_top: 0,
             sidebar_item_height: 2,
@@ -265,12 +294,73 @@ impl App {
         let current = self.selected_chat_id();
         self.cache.set_chats(chats);
         let found = current.and_then(|id| self.chats().iter().position(|c| c.id == id));
-        match found {
-            Some(index) => self.selected = index,
-            None => {
-                self.selected = self.selected.min(self.chats().len().saturating_sub(1));
-                self.scroll = 0;
-            }
+        if let Some(index) = found {
+            self.selected = index;
+        } else {
+            self.selected = self.selected.min(self.chats().len().saturating_sub(1));
+            self.scroll = 0;
+        }
+        if !self.visible_chats().contains(&self.selected) {
+            self.select_first();
+        }
+    }
+
+    /// Hide a chat or show it again, here; Graph is told separately. When
+    /// the selected chat leaves the list, the one below it is selected.
+    pub fn set_hidden(&mut self, chat_id: &str, hidden: bool) {
+        let before = self.visible_chats();
+        if self.cache.set_hidden(chat_id, hidden) {
+            self.reselect_after_change(&before);
+        }
+    }
+
+    /// Forget a chat that was left, and its pin. Returns whether a pin
+    /// went with it. When it was the selected chat, the one below it is
+    /// selected.
+    pub fn remove_chat(&mut self, chat_id: &str) -> bool {
+        let place = self
+            .visible_chats()
+            .iter()
+            .position(|i| self.chats().get(*i).is_some_and(|c| c.id == chat_id));
+        let current = self.selected_chat_id();
+        self.cache.remove_chat(chat_id);
+        let pins = self.pinned.len();
+        self.pinned.retain(|id| id != chat_id);
+        self.pins_changed |= self.pinned.len() != pins;
+
+        if current.as_deref() == Some(chat_id) {
+            // Positions shifted, so the index may be the same while the
+            // chat is not: reset by hand rather than through `select`.
+            let after = self.visible_chats();
+            let next = place.and_then(|p| after.get(p).or_else(|| after.last()));
+            self.selected = next.copied().unwrap_or(0);
+            self.on_selection_changed();
+        } else if let Some(index) = current.and_then(|id| self.chats().iter().position(|c| c.id == id)) {
+            self.selected = index;
+        }
+        self.pinned.len() != pins
+    }
+
+    /// After the list changed under the selection, keep it on a chat that
+    /// is still shown: the one that took its place, else the last one.
+    fn reselect_after_change(&mut self, before: &[usize]) {
+        let after = self.visible_chats();
+        if after.contains(&self.selected) {
+            return;
+        }
+        let place = before.iter().position(|i| *i == self.selected).unwrap_or(0);
+        let next = after.get(place).or_else(|| after.last()).copied();
+        if let Some(index) = next {
+            self.select(index);
+        }
+    }
+
+    /// Close the search and keep the selection on a chat that is shown.
+    pub fn clear_filter(&mut self) {
+        self.filter = None;
+        self.filter_editing = false;
+        if !self.visible_chats().contains(&self.selected) {
+            self.select_first();
         }
     }
 
@@ -298,7 +388,7 @@ impl App {
     /// How many messages in a chat are new to you. A chat known to be
     /// unread without its history at hand counts as one.
     pub fn unread_count(&self, chat: &Chat) -> usize {
-        if self.selected_chat().is_some_and(|c| c.id == chat.id) {
+        if chat.is_hidden() || self.selected_chat().is_some_and(|c| c.id == chat.id) {
             return 0;
         }
         let me = self.me.as_deref();
@@ -332,33 +422,91 @@ impl App {
 
     // ---- filtering and selection --------------------------------------
 
-    /// Whether a chat matches the search: every word appears in its name
-    /// or one of its members' names.
-    pub fn matches_filter(&self, chat: &Chat) -> bool {
-        let Some(filter) = self.filter.as_deref().filter(|f| !f.trim().is_empty()) else {
-            return true;
-        };
-        let mut haystack = self.label(chat).to_lowercase();
-        for member in &chat.members {
-            if let Some(name) = &member.display_name {
-                haystack.push(' ');
-                haystack.push_str(&name.to_lowercase());
-            }
-        }
-        filter
-            .to_lowercase()
-            .split_whitespace()
-            .all(|word| haystack.contains(word))
+    /// The search words, when there is a search.
+    fn filter_words(&self) -> Option<Vec<&str>> {
+        let words: Vec<&str> = self.filter.as_deref()?.split_whitespace().collect();
+        (!words.is_empty()).then_some(words)
     }
 
-    /// The positions of the chats on show, in order.
+    /// How well a chat fits the search, or `None` when it does not. Each
+    /// word must fuzzily match the chat's name or one of its members'
+    /// names; a match in the name counts for a little more.
+    pub fn filter_score(&self, chat: &Chat) -> Option<i32> {
+        let Some(words) = self.filter_words() else {
+            return Some(0);
+        };
+        let label = self.label(chat);
+        words.iter().try_fold(0, |total, word| {
+            let in_label = fuzzy::score(word, &label).map(|m| m.score + LABEL_PREFERENCE);
+            let in_members = chat
+                .members
+                .iter()
+                .filter_map(|m| m.display_name.as_deref())
+                .filter_map(|name| fuzzy::score(word, name).map(|m| m.score))
+                .max();
+            in_label.max(in_members).map(|s| total + s)
+        })
+    }
+
+    /// Whether a chat matches the search.
+    pub fn matches_filter(&self, chat: &Chat) -> bool {
+        self.filter_score(chat).is_some()
+    }
+
+    /// The characters of a chat's label that the search matched, as
+    /// character positions, for highlighting.
+    pub fn filter_highlights(&self, chat: &Chat) -> Vec<usize> {
+        let Some(words) = self.filter_words() else {
+            return Vec::new();
+        };
+        let label = self.label(chat);
+        let mut positions: Vec<usize> = words
+            .iter()
+            .filter_map(|word| fuzzy::score(word, &label))
+            .flat_map(|m| m.positions)
+            .collect();
+        positions.sort_unstable();
+        positions.dedup();
+        positions
+    }
+
+    /// The positions of the chats on show, in order: pinned chats, then
+    /// the rest, each newest activity first. While searching, the best
+    /// match comes first, and a pin only breaks ties. Hidden chats are
+    /// left out, except from a search, so they can be found again.
     pub fn visible_chats(&self) -> Vec<usize> {
-        self.chats()
+        let searching = self.filter_words().is_some();
+        let mut scored: Vec<(usize, i32, bool)> = self
+            .chats()
             .iter()
             .enumerate()
-            .filter(|(_, c)| self.matches_filter(c))
-            .map(|(i, _)| i)
-            .collect()
+            .filter(|(_, c)| searching || !c.is_hidden())
+            .filter_map(|(i, c)| self.filter_score(c).map(|s| (i, s, self.is_pinned(c))))
+            .collect();
+        // Stable, so equal keys keep the recency order.
+        scored.sort_by_key(|&(_, score, pinned)| (std::cmp::Reverse(score), !pinned));
+        scored.into_iter().map(|(i, _, _)| i).collect()
+    }
+
+    pub fn is_pinned(&self, chat: &Chat) -> bool {
+        self.pinned.contains(&chat.id)
+    }
+
+    /// Pin the selected chat, or unpin it. Returns whether it is now
+    /// pinned, or `None` when no chat is selected.
+    pub fn toggle_pin(&mut self) -> Option<bool> {
+        let id = self.selected_chat_id()?;
+        let pinned = if let Some(at) = self.pinned.iter().position(|p| *p == id) {
+            self.pinned.remove(at);
+            false
+        } else {
+            self.pinned.push(id);
+            true
+        };
+        self.pins_changed = true;
+        // The chat moved; bring the list round to it.
+        self.sidebar_offset = 0;
+        Some(pinned)
     }
 
     /// Select a chat by its position in the full list. Returns whether
@@ -380,10 +528,8 @@ impl App {
             return false;
         }
         let here = visible.iter().position(|i| *i == self.selected);
-        let target = match here {
-            Some(pos) => pos.saturating_add_signed(step).min(visible.len() - 1),
-            None => 0,
-        };
+        let last = visible.len().saturating_sub(1);
+        let target = here.map_or(0, |pos| pos.saturating_add_signed(step).min(last));
         visible
             .get(target)
             .copied()
@@ -465,14 +611,14 @@ impl App {
     }
 
     /// Scroll toward newer messages.
-    pub fn scroll_down(&mut self, rows: usize) {
+    pub const fn scroll_down(&mut self, rows: usize) {
         self.scroll = self.scroll.saturating_sub(rows);
         if self.scroll == 0 {
             self.new_below = 0;
         }
     }
 
-    pub fn scroll_to_latest(&mut self) {
+    pub const fn scroll_to_latest(&mut self) {
         self.scroll = 0;
         self.new_below = 0;
     }
@@ -605,7 +751,9 @@ impl App {
     /// Returns the menu's action when the overlay consumed the key.
     pub fn handle_overlay_key(&mut self, event: crossterm::event::KeyEvent) -> Option<MenuAction> {
         let action = match &mut self.overlay {
-            Overlay::None => return None,
+            // A confirmation is answered in the key handler, which knows
+            // what to do next.
+            Overlay::None | Overlay::Confirm(_) => return None,
             Overlay::Help => {
                 self.overlay = Overlay::None;
                 return None;
@@ -718,6 +866,129 @@ mod tests {
     }
 
     #[test]
+    fn the_filter_matches_fuzzily_and_ranks_the_best_first() {
+        let mut app = App::default();
+        // Newest first: "rough draft" would lead without a search.
+        app.set_chats(vec![chat("rough draft"), chat("beta"), chat("platform ops")]);
+        app.filter = Some("po".into());
+        let visible: Vec<&str> = app
+            .visible_chats()
+            .iter()
+            .filter_map(|i| app.chats().get(*i).map(|c| c.id.as_str()))
+            .collect();
+        assert_eq!(visible.first(), Some(&"platform ops"));
+        assert!(!visible.contains(&"beta"));
+        assert_eq!(app.filter_highlights(&chat("platform ops")), vec![0, 9]);
+    }
+
+    #[test]
+    fn pinned_chats_lead_the_list_until_unpinned() {
+        let mut app = App::default();
+        let mut chats = vec![chat("a"), chat("b"), chat("c")];
+        for (hour, c) in (1..).zip(chats.iter_mut().rev()) {
+            c.last_updated = Some(at(hour));
+        }
+        app.set_chats(chats);
+        let order = |app: &App| -> Vec<String> {
+            app.visible_chats()
+                .iter()
+                .filter_map(|i| app.chats().get(*i).map(|c| c.id.clone()))
+                .collect()
+        };
+        assert_eq!(order(&app), ["a", "b", "c"]);
+        app.select_last();
+        assert_eq!(app.toggle_pin(), Some(true));
+        assert_eq!(order(&app), ["c", "a", "b"]);
+        // Moving down from a pinned chat goes into the rest of the list.
+        app.select_first();
+        app.select_next();
+        assert_eq!(app.selected_chat_id().as_deref(), Some("a"));
+        app.select_first();
+        assert_eq!(app.toggle_pin(), Some(false));
+        assert_eq!(order(&app), ["a", "b", "c"]);
+    }
+
+    fn ids(app: &App) -> Vec<String> {
+        app.visible_chats()
+            .iter()
+            .filter_map(|i| app.chats().get(*i).map(|c| c.id.clone()))
+            .collect()
+    }
+
+    fn three_chats() -> App {
+        let mut app = App::default();
+        let mut chats = vec![chat("a"), chat("b"), chat("c")];
+        for (hour, c) in (1..).zip(chats.iter_mut().rev()) {
+            c.last_updated = Some(at(hour));
+        }
+        app.set_chats(chats);
+        app
+    }
+
+    #[test]
+    fn a_hidden_chat_leaves_the_list_but_not_the_search() {
+        let mut app = three_chats();
+        app.select(1);
+        app.set_hidden("b", true);
+        assert_eq!(ids(&app), ["a", "c"]);
+        // The chat below took the hidden one's place under the cursor.
+        assert_eq!(app.selected_chat_id().as_deref(), Some("c"));
+        app.filter = Some("b".into());
+        assert_eq!(ids(&app), ["b"]);
+        app.select_first();
+        app.set_hidden("b", false);
+        app.clear_filter();
+        assert_eq!(ids(&app), ["a", "b", "c"]);
+        assert_eq!(app.selected_chat_id().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn closing_a_search_on_a_hidden_chat_moves_off_it() {
+        let mut app = three_chats();
+        app.set_hidden("b", true);
+        app.filter = Some("b".into());
+        app.select_first();
+        app.clear_filter();
+        assert_ne!(app.selected_chat_id().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_hidden_chat_is_never_unread() {
+        let mut app = three_chats();
+        app.select(0);
+        let Some(last) = app.cache.chats.last_mut() else {
+            return;
+        };
+        last.last_updated = Some(at(23));
+        last.viewpoint = Some(Viewpoint { last_read: Some(at(1)), is_hidden: true });
+        let last = last.clone();
+        assert_eq!(app.unread_count(&last), 0);
+    }
+
+    #[test]
+    fn leaving_forgets_the_chat_and_its_pin() {
+        let mut app = three_chats();
+        app.select(1);
+        app.toggle_pin();
+        app.pins_changed = false;
+        // "b" is pinned, so it is first; leave it.
+        app.select_first();
+        assert!(app.remove_chat("b"));
+        assert!(app.pins_changed);
+        assert_eq!(app.pinned, Vec::<String>::new());
+        assert_eq!(ids(&app), ["a", "c"]);
+        assert_eq!(app.selected_chat_id().as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn leaving_another_chat_keeps_the_selection() {
+        let mut app = three_chats();
+        app.select(2);
+        assert!(!app.remove_chat("a"));
+        assert_eq!(app.selected_chat_id().as_deref(), Some("c"));
+    }
+
+    #[test]
     fn the_filter_searches_member_names() {
         let mut app = App::default();
         let mut c = chat("x");
@@ -727,6 +998,7 @@ mod tests {
             user_id: Some("u".into()),
             display_name: Some("Grace Hopper".into()),
             principal_name: None,
+            tenant_id: None,
         });
         app.set_chats(vec![c, chat("y")]);
         app.filter = Some("hopper".into());
@@ -743,6 +1015,7 @@ mod tests {
         busy.last_updated = Some(at(12));
         busy.viewpoint = Some(Viewpoint {
             last_read: Some(at(9)),
+            is_hidden: false,
         });
         let quiet = chat("quiet");
         app.set_chats(vec![quiet, busy.clone()]);
@@ -771,6 +1044,7 @@ mod tests {
         busy.last_updated = Some(at(12));
         busy.viewpoint = Some(Viewpoint {
             last_read: Some(at(9)),
+            is_hidden: false,
         });
         app.set_chats(vec![busy.clone(), chat("other")]);
         app.selected = 1;
@@ -830,8 +1104,8 @@ mod tests {
         };
         app.cue(Cue::Theme);
         app.freshen(["m".to_string()]);
-        assert!(app.cues.is_empty());
-        assert!(app.fresh.is_empty());
+        assert_eq!(app.cues, Vec::<Cue>::new());
+        assert_eq!(app.fresh, HashMap::new());
         assert!(!app.animating());
     }
 }

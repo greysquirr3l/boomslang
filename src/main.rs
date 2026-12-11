@@ -1,6 +1,7 @@
 //! boomslang — a terminal UI Microsoft Teams client.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::io::{Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 
 use boomslang::api::calls::Call;
-use boomslang::api::chats::{Chat, ChatMessage, MessagePage, Profile};
+use boomslang::api::chats::{Chat, ChatMessage, MessagePage, Profile, UserIdentity};
 use boomslang::api::presence::UserPresence;
 use boomslang::auth::authorization_code::open_in_browser;
 use boomslang::auth::source::AccessToken;
@@ -35,7 +36,7 @@ use boomslang::cache::{MessageCache, Older};
 use boomslang::config::Config;
 use boomslang::cornichon_menu::{chat_picker, command_menu};
 use boomslang::teams::TeamsClient;
-use boomslang::tui::app::{App, Cue, Focus, Overlay};
+use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
 use boomslang::tui::theme;
 use cornichon::{ColorDepth, Density, EditorAction, MONO, Motion, ToastKind};
 
@@ -130,6 +131,10 @@ enum AppEvent {
     SendFailed(u64, String),
     Presence(Vec<UserPresence>),
     Call(Call),
+    /// Hiding (`true`) or showing a chat did not take; undo it here.
+    HideFailed(String, bool, String),
+    /// The signed-in person is no longer in this chat.
+    Left(String),
     Failed(String),
 }
 
@@ -154,6 +159,14 @@ enum Action {
     Motion(Option<String>),
     Density,
     OpenLink,
+    /// Pin the selected chat to the top of the list, or unpin it.
+    TogglePin,
+    /// Hide the selected chat from the list, or show it again.
+    ToggleHidden,
+    /// Ask before leaving the selected chat.
+    AskLeave,
+    /// Leave this chat; already confirmed.
+    Leave(String),
     Quit,
 }
 
@@ -401,6 +414,9 @@ struct Ctx {
     client: Option<Arc<TeamsClient>>,
     tx: mpsc::UnboundedSender<AppEvent>,
     cache_path: Option<PathBuf>,
+    /// Where pins are kept; `None` in the demo, where they last the
+    /// session only.
+    pins_path: Option<PathBuf>,
 }
 
 impl Ctx {
@@ -423,20 +439,21 @@ fn configure(app: &mut App, config: &Config) {
     app.theme = if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         MONO
     } else {
-        match theme::named(&ui.theme) {
-            Some(theme) => theme,
-            None => {
-                app.toast(
-                    ToastKind::Error,
-                    format!("Unknown theme “{}”", ui.theme),
-                    "using boomslang — see ? for the list",
-                );
-                theme::BOOMSLANG
-            }
-        }
+        theme::named(&ui.theme).unwrap_or_else(|| {
+            app.toast(
+                ToastKind::Error,
+                format!("Unknown theme “{}”", ui.theme),
+                "using boomslang — see ? for the list",
+            );
+            theme::BOOMSLANG
+        })
     };
 }
 
+// The interface state holds tachyonfx effects, which share `Rc` state, so
+// it is not `Send`. It never needs to be: it lives on the main task that
+// `#[tokio::main]` blocks on and is never spawned; only network work is.
+#[allow(clippy::future_not_send)]
 async fn run_tui(config: Config) -> Result<()> {
     let poll = Duration::from_secs(config.ui.poll_seconds.max(1));
     let cache_path = config.cache_path();
@@ -446,6 +463,10 @@ async fn run_tui(config: Config) -> Result<()> {
             .map_or_else(MessageCache::new, MessageCache::load),
     );
     configure(&mut app, &config);
+    let pins_path = boomslang::pins::path(&config);
+    if let Some(path) = &pins_path {
+        app.pinned = boomslang::pins::load(path);
+    }
     let client = Arc::new(signed_in_client(config.clone()).await?);
 
     let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
@@ -461,6 +482,7 @@ async fn run_tui(config: Config) -> Result<()> {
         client: Some(client.clone()),
         tx,
         cache_path,
+        pins_path,
     };
     spawn_me(client, ctx.tx.clone());
     ctx.refresh();
@@ -468,6 +490,10 @@ async fn run_tui(config: Config) -> Result<()> {
 }
 
 /// The interface over the made-up workspace, with no network at all.
+// The interface state holds tachyonfx effects, which share `Rc` state, so
+// it is not `Send`. It never needs to be: it lives on the main task that
+// `#[tokio::main]` blocks on and is never spawned; only network work is.
+#[allow(clippy::future_not_send)]
 async fn run_demo(config: &Config) -> Result<()> {
     let mut app = boomslang::tui::demo::workspace();
     configure(&mut app, config);
@@ -479,6 +505,7 @@ async fn run_demo(config: &Config) -> Result<()> {
         client: None,
         tx,
         cache_path: None,
+        pins_path: None,
     };
     event_loop(app, &ctx, rx, DEMO_CHATTER).await
 }
@@ -493,6 +520,10 @@ fn open(app: &mut App, config: &Config) {
 }
 
 /// Draw, wait for something to happen, apply it, repeat.
+// The interface state holds tachyonfx effects, which share `Rc` state, so
+// it is not `Send`. It never needs to be: it lives on the main task that
+// `#[tokio::main]` blocks on and is never spawned; only network work is.
+#[allow(clippy::future_not_send)]
 async fn event_loop(
     mut app: App,
     ctx: &Ctx,
@@ -536,54 +567,22 @@ async fn event_loop(
             request_older(&mut app, ctx);
         }
 
-        let unread = app.unread_chats();
-        if unread != title_unread {
-            title_unread = unread;
-            let title = if unread > 0 {
-                format!("boomslang ({unread})")
-            } else {
-                "boomslang".to_string()
-            };
-            drop(execute!(std::io::stdout(), SetTitle(title)));
-        }
+        show_unread_in_title(&app, &mut title_unread);
 
         let settle = app.pending_load;
-        let frame = app.animating().then(|| {
-            let fast = app.splash.is_some()
-                || app.fx.is_running()
-                || !app.cues.is_empty()
-                || !app.toasts.is_empty()
-                || !app.fresh.is_empty();
-            Instant::now() + if fast { FAST_FRAME } else { AMBIENT_FRAME }
-        });
+        let frame = next_frame(&app);
         tokio::select! {
             Some(event) = key_rx.recv() => {
-                let action = match event {
-                    Event::Key(key) if key.kind != KeyEventKind::Release => handle_key(&mut app, key),
-                    Event::Mouse(mouse) => handle_mouse(&mut app, mouse),
-                    Event::FocusGained => {
-                        app.term_focused = true;
-                        app.mark_selected_seen();
-                        None
-                    }
-                    Event::FocusLost => {
-                        app.term_focused = false;
-                        None
-                    }
-                    Event::Paste(text) if app.focus == Focus::Compose => {
-                        app.compose.insert_str(&text);
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(action) = action
+                if let Some(action) = terminal_event(&mut app, event)
                     && let Err(err) = dispatch(action, ctx, &mut app)
                 {
                     app.fail(err.to_string());
                 }
+                save_pins(&mut app, ctx.pins_path.as_deref());
             }
             Some(event) = rx.recv() => {
                 apply_event(&mut app, event);
+                save_pins(&mut app, ctx.pins_path.as_deref());
             }
             () = wait_until(settle) => {
                 app.pending_load = None;
@@ -618,11 +617,73 @@ async fn event_loop(
     result
 }
 
+/// Put the unread count in the terminal's title, when it changed.
+fn show_unread_in_title(app: &App, shown: &mut usize) {
+    let unread = app.unread_chats();
+    if unread == *shown {
+        return;
+    }
+    *shown = unread;
+    let title = if unread > 0 {
+        format!("boomslang ({unread})")
+    } else {
+        "boomslang".to_string()
+    };
+    drop(execute!(std::io::stdout(), SetTitle(title)));
+}
+
+/// When to draw again while something is moving: soon during a
+/// transition, slowly for ambient motion, never when all is still.
+fn next_frame(app: &App) -> Option<Instant> {
+    app.animating().then(|| {
+        let fast = app.splash.is_some()
+            || app.fx.is_running()
+            || !app.cues.is_empty()
+            || !app.toasts.is_empty()
+            || !app.fresh.is_empty();
+        Instant::now() + if fast { FAST_FRAME } else { AMBIENT_FRAME }
+    })
+}
+
+/// Turn what the terminal reported into an action, or handle it here.
+fn terminal_event(app: &mut App, event: Event) -> Option<Action> {
+    match event {
+        Event::Key(key) if key.kind != KeyEventKind::Release => handle_key(app, key),
+        Event::Mouse(mouse) => handle_mouse(app, mouse),
+        Event::FocusGained => {
+            app.term_focused = true;
+            app.mark_selected_seen();
+            None
+        }
+        Event::FocusLost => {
+            app.term_focused = false;
+            None
+        }
+        Event::Paste(text) if app.focus == Focus::Compose => {
+            app.compose.insert_str(&text);
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Sleep until `deadline`, or forever when there is none.
 async fn wait_until(deadline: Option<Instant>) {
     match deadline {
         Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
         None => std::future::pending().await,
+    }
+}
+
+/// Write the pins when they changed since the last write.
+fn save_pins(app: &mut App, path: Option<&Path>) {
+    if !std::mem::take(&mut app.pins_changed) {
+        return;
+    }
+    if let Some(path) = path
+        && let Err(err) = boomslang::pins::save(path, &app.pinned)
+    {
+        app.fail(format!("could not save pins: {err}"));
     }
 }
 
@@ -684,7 +745,7 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result
 }
 
 /// A desktop notification through the terminal: OSC 9, which iTerm2,
-/// WezTerm, Ghostty, kitty and Windows Terminal all raise as a system
+/// `WezTerm`, Ghostty, kitty and Windows Terminal all raise as a system
 /// notification. Inside tmux it is wrapped so tmux passes it through.
 fn notify(title: &str, body: &str) {
     let clean = |s: &str| -> String {
@@ -735,42 +796,73 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     }
 
     if app.overlay_is_open() {
-        let palette = matches!(app.overlay, Overlay::Commands(_));
-        let action = app.handle_overlay_key(key);
-        if let Some(cornichon::domain::MenuAction::Selected(item)) = action {
-            app.overlay = Overlay::None;
-            // The slash palette puts the command in the name; the chat
-            // picker puts the chat id in the description.
-            return Some(if palette {
-                command_action(item.name())
-            } else {
-                Action::OpenChat(item.description().to_string())
-            });
-        }
-        return None;
+        return handle_modal_key(app, key);
     }
-
     if app.filter_editing {
         return handle_filter_key(app, key);
     }
+    if let ControlFlow::Break(handled) = handle_global_key(app, key) {
+        return handled;
+    }
+    if app.focus == Focus::Compose {
+        return handle_compose_key(app, key);
+    }
+    handle_pane_key(app, key)
+}
 
-    // Keys that mean the same thing in every pane.
+/// Keys while a modal is open: the confirmation, or a menu.
+fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    if let Overlay::Confirm(confirm) = &app.overlay {
+        let then = confirm.then.clone();
+        return match key.code {
+            KeyCode::Char('y' | 'Y') => {
+                app.overlay = Overlay::None;
+                match then {
+                    Confirmed::Leave(chat_id) => Some(Action::Leave(chat_id)),
+                }
+            }
+            KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
+                app.overlay = Overlay::None;
+                None
+            }
+            _ => None,
+        };
+    }
+    let palette = matches!(app.overlay, Overlay::Commands(_));
+    let Some(cornichon::domain::MenuAction::Selected(item)) = app.handle_overlay_key(key) else {
+        return None;
+    };
+    app.overlay = Overlay::None;
+    // The slash palette puts the command in the name; the chat picker puts
+    // the chat id in the description.
+    Some(if palette {
+        command_action(item.name())
+    } else {
+        Action::OpenChat(item.description().to_string())
+    })
+}
+
+/// Keys that mean the same thing in every pane: `Break` with what the
+/// key asks for, if anything, or `Continue` when it is not one of them.
+fn handle_global_key(app: &mut App, key: KeyEvent) -> ControlFlow<Option<Action>> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
         KeyCode::Char('p') if ctrl => {
-            match chat_picker(app.chats(), app.me.as_deref(), &app.theme) {
+            let shown: Vec<Chat> = app.chats().iter().filter(|c| !c.is_hidden()).cloned().collect();
+            match chat_picker(&shown, app.me.as_deref(), &app.theme) {
                 Ok(menu) => open_overlay(app, Overlay::ChatPicker(menu)),
                 Err(err) => app.fail(format!("{err:?}")),
             }
-            return None;
+            ControlFlow::Break(None)
         }
         KeyCode::Char('f') if ctrl => {
             start_search(app);
-            return None;
+            ControlFlow::Break(None)
         }
-        KeyCode::PageUp => return scroll_up(app, app.page()),
+        KeyCode::PageUp => ControlFlow::Break(scroll_up(app, app.page())),
         KeyCode::PageDown => {
             app.scroll_down(app.page());
-            return None;
+            ControlFlow::Break(None)
         }
         KeyCode::Tab => {
             app.focus = match app.focus {
@@ -778,7 +870,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
                 Focus::Messages => Focus::Compose,
                 Focus::Compose => Focus::Chats,
             };
-            return None;
+            ControlFlow::Break(None)
         }
         KeyCode::BackTab => {
             app.focus = match app.focus {
@@ -786,15 +878,14 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
                 Focus::Messages => Focus::Chats,
                 Focus::Compose => Focus::Messages,
             };
-            return None;
+            ControlFlow::Break(None)
         }
-        _ => {}
+        _ => ControlFlow::Continue(()),
     }
+}
 
-    if app.focus == Focus::Compose {
-        return handle_compose_key(app, key);
-    }
-
+/// Keys in the chat list and the message pane.
+fn handle_pane_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     let in_chats = app.focus == Focus::Chats;
     match key.code {
         KeyCode::Char('q') => Some(Action::Quit),
@@ -815,6 +906,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
             None
         }
         KeyCode::Char('n') => Some(Action::NextUnread),
+        KeyCode::Char('p') => Some(Action::TogglePin),
+        KeyCode::Char('x') => Some(Action::ToggleHidden),
+        KeyCode::Char('X') => Some(Action::AskLeave),
         KeyCode::Char('T') => Some(Action::Theme(None)),
         KeyCode::Char('E') => Some(Action::Motion(None)),
         KeyCode::Char('z') => Some(Action::Density),
@@ -825,7 +919,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         }
         KeyCode::Esc => {
             if app.filter.is_some() {
-                app.filter = None;
+                app.clear_filter();
             }
             app.focus = Focus::Chats;
             None
@@ -859,11 +953,11 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
 /// Keys while typing in the chat search.
 fn handle_filter_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     let before = app.selected;
+    let query = app.filter.clone();
     match key.code {
         KeyCode::Esc => {
-            app.filter = None;
-            app.filter_editing = false;
-            return None;
+            app.clear_filter();
+            return (app.selected != before).then_some(Action::SelectionMoved);
         }
         KeyCode::Enter => {
             app.filter_editing = false;
@@ -888,9 +982,9 @@ fn handle_filter_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         }
         _ => {}
     }
-    // Keep the selection inside what is shown.
-    let visible = app.visible_chats();
-    if !visible.contains(&app.selected) {
+    // A new query puts the best match under the cursor; otherwise keep the
+    // selection inside what is shown.
+    if app.filter != query || !app.visible_chats().contains(&app.selected) {
         app.select_first();
     }
     (app.selected != before).then_some(Action::SelectionMoved)
@@ -956,6 +1050,9 @@ fn command_action(name: &str) -> Action {
         "/search" => Action::Search,
         "/unread" => Action::NextUnread,
         "/density" => Action::Density,
+        "/pin" => Action::TogglePin,
+        "/hide" => Action::ToggleHidden,
+        "/leave" => Action::AskLeave,
         other if other.starts_with("/theme") => {
             Some(arg("/theme")).filter(|s| !s.is_empty()).map_or(Action::Theme(None), |t| Action::Theme(Some(t)))
         }
@@ -970,46 +1067,15 @@ fn command_action(name: &str) -> Action {
 
 fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
     match action {
-        Action::Quit => {
-            app.should_quit = true;
-        }
-        Action::Refresh => {
-            if ctx.client.is_none() {
-                app.toast(ToastKind::Info, "Demo", "there is nothing to refresh from");
-                return Ok(());
-            }
-            app.busy = true;
-            app.status = "refreshing".to_string();
-            ctx.refresh();
-            if let Some(chat_id) = app.selected_chat_id() {
-                request_latest(app, ctx, chat_id);
-            }
-        }
+        Action::Quit => app.should_quit = true,
+        Action::Refresh => refresh(app, ctx),
         Action::SelectionMoved => {
             // The cached history is already on screen; the fetch waits
             // for the selection to settle.
             app.pending_load = Some(Instant::now() + SELECT_SETTLE);
         }
         Action::LoadOlder => request_older(app, ctx),
-        Action::Send(text) => {
-            let Some(chat_id) = app.selected_chat_id() else {
-                app.fail("select a chat first");
-                return Ok(());
-            };
-            let id = app.enqueue(chat_id.clone(), text.clone());
-            match &ctx.client {
-                Some(client) => spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, text),
-                None => {
-                    // The demo "sends" after a believable pause.
-                    let tx = ctx.tx.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(650)).await;
-                        let message = boomslang::tui::demo::sent(&text, id);
-                        drop(tx.send(AppEvent::Sent(id, chat_id, Box::new(message))));
-                    });
-                }
-            }
-        }
+        Action::Send(text) => send(app, ctx, text),
         Action::OpenChat(chat_id) => {
             if let Some(index) = app.chats().iter().position(|c| c.id == chat_id) {
                 app.filter = None;
@@ -1020,25 +1086,7 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
                 app.fail(boomslang::error::Error::NotFound(chat_id).to_string());
             }
         }
-        Action::Logout => {
-            let Some(client) = &ctx.client else {
-                app.toast(ToastKind::Info, "Demo", "there is no account to sign out of");
-                return Ok(());
-            };
-            client.sign_out()?;
-            app.cache.clear();
-            if let Some(path) = &ctx.cache_path {
-                boomslang::cache::remove(path)?;
-            }
-            // Nothing to save: the file was just removed on purpose.
-            app.cache.take_dirty();
-            app.toast(
-                ToastKind::Success,
-                "Signed out",
-                "the cached token and messages were removed",
-            );
-            app.status = "signed out".to_string();
-        }
+        Action::Logout => logout(app, ctx)?,
         Action::Call(user_id) => {
             let Some(client) = &ctx.client else {
                 app.toast(ToastKind::Info, "Demo", "calls need a real account");
@@ -1057,31 +1105,12 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
                 app.toast(ToastKind::Success, "All caught up", "nothing unread");
             }
         }
-        Action::Theme(name) => {
-            let theme = match name {
-                None => theme::next(&app.theme),
-                Some(name) => match theme::named(&name) {
-                    Some(theme) => theme,
-                    None => {
-                        app.fail(format!("no theme called “{name}”"));
-                        return Ok(());
-                    }
-                },
-            };
-            app.set_theme(theme);
-        }
-        Action::Motion(level) => {
-            app.motion = level.as_deref().map_or_else(|| app.motion.next(), Motion::parse);
-            app.toast(
-                ToastKind::Info,
-                format!("Motion · {}", app.motion.name()),
-                match app.motion {
-                    Motion::Full => "everything moves",
-                    Motion::Reduced => "transitions only",
-                    Motion::Off => "nothing moves",
-                },
-            );
-        }
+        Action::Theme(name) => change_theme(app, name),
+        Action::Motion(level) => change_motion(app, level.as_deref()),
+        Action::TogglePin => toggle_pin(app),
+        Action::ToggleHidden => toggle_hidden(app, ctx),
+        Action::AskLeave => ask_leave(app),
+        Action::Leave(chat_id) => leave(app, ctx, chat_id),
         Action::Density => {
             app.density = app.density.toggle();
             app.toast(
@@ -1090,18 +1119,192 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
                 "z toggles it back",
             );
         }
-        Action::OpenLink => match app.links.last().cloned() {
-            Some(link) => {
-                if open_in_browser(&link) {
-                    app.toast(ToastKind::Success, "Opened in your browser", link);
-                } else {
-                    app.fail(format!("could not open {link}"));
-                }
-            }
-            None => app.toast(ToastKind::Info, "No link on screen", "scroll to one and press o"),
-        },
+        Action::OpenLink => open_link(app),
     }
     Ok(())
+}
+
+fn refresh(app: &mut App, ctx: &Ctx) {
+    if ctx.client.is_none() {
+        app.toast(ToastKind::Info, "Demo", "there is nothing to refresh from");
+        return;
+    }
+    app.busy = true;
+    app.status = "refreshing".to_string();
+    ctx.refresh();
+    if let Some(chat_id) = app.selected_chat_id() {
+        request_latest(app, ctx, chat_id);
+    }
+}
+
+fn send(app: &mut App, ctx: &Ctx, text: String) {
+    let Some(chat_id) = app.selected_chat_id() else {
+        app.fail("select a chat first");
+        return;
+    };
+    let id = app.enqueue(chat_id.clone(), text.clone());
+    if let Some(client) = &ctx.client {
+        spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, text);
+    } else {
+        // The demo "sends" after a believable pause.
+        let tx = ctx.tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(650)).await;
+            let message = boomslang::tui::demo::sent(&text, id);
+            drop(tx.send(AppEvent::Sent(id, chat_id, Box::new(message))));
+        });
+    }
+}
+
+fn logout(app: &mut App, ctx: &Ctx) -> Result<()> {
+    let Some(client) = &ctx.client else {
+        app.toast(ToastKind::Info, "Demo", "there is no account to sign out of");
+        return Ok(());
+    };
+    client.sign_out()?;
+    app.cache.clear();
+    if let Some(path) = &ctx.cache_path {
+        boomslang::cache::remove(path)?;
+    }
+    // Nothing to save: the file was just removed on purpose.
+    app.cache.take_dirty();
+    app.toast(
+        ToastKind::Success,
+        "Signed out",
+        "the cached token and messages were removed",
+    );
+    app.status = "signed out".to_string();
+    Ok(())
+}
+
+/// The named theme, or the next one.
+fn change_theme(app: &mut App, name: Option<String>) {
+    let Some(name) = name else {
+        app.set_theme(theme::next(&app.theme));
+        return;
+    };
+    if let Some(theme) = theme::named(&name) {
+        app.set_theme(theme);
+    } else {
+        app.fail(format!("no theme called “{name}”"));
+    }
+}
+
+/// The named motion level, or the next one.
+fn change_motion(app: &mut App, level: Option<&str>) {
+    app.motion = level.map_or_else(|| app.motion.next(), Motion::parse);
+    app.toast(
+        ToastKind::Info,
+        format!("Motion · {}", app.motion.name()),
+        match app.motion {
+            Motion::Full => "everything moves",
+            Motion::Reduced => "transitions only",
+            Motion::Off => "nothing moves",
+        },
+    );
+}
+
+fn toggle_pin(app: &mut App) {
+    let Some(pinned) = app.toggle_pin() else {
+        app.fail("select a chat first");
+        return;
+    };
+    let label = app.selected_chat().map_or_else(String::new, |c| app.label(c));
+    if pinned {
+        app.toast(ToastKind::Success, "Pinned", label);
+    } else {
+        app.toast(ToastKind::Info, "Unpinned", label);
+    }
+}
+
+fn toggle_hidden(app: &mut App, ctx: &Ctx) {
+    let Some(chat) = app.selected_chat().cloned() else {
+        app.fail("select a chat first");
+        return;
+    };
+    let Some(me) = app.me.clone() else {
+        app.fail("still finding out who you are; try again in a moment");
+        return;
+    };
+    let hidden = !chat.is_hidden();
+    let label = app.label(&chat);
+    // Show the result now; a refusal puts it back.
+    app.set_hidden(&chat.id, hidden);
+    if hidden {
+        app.toast(
+            ToastKind::Info,
+            format!("Hid {label}"),
+            "it comes back when someone writes; f finds it, x shows it",
+        );
+    } else {
+        app.toast(ToastKind::Success, format!("{label} is back in the list"), "");
+    }
+    if let Some(client) = &ctx.client {
+        let user = UserIdentity {
+            tenant_id: chat.member(&me).and_then(|m| m.tenant_id.clone()),
+            id: me,
+        };
+        spawn_hide(client.clone(), ctx.tx.clone(), chat.id, user, hidden);
+    }
+}
+
+fn ask_leave(app: &mut App) {
+    let Some(chat) = app.selected_chat().cloned() else {
+        app.fail("select a chat first");
+        return;
+    };
+    if !chat.can_leave() {
+        app.toast(
+            ToastKind::Info,
+            "A one-on-one chat can't be left",
+            "x hides it instead",
+        );
+        return;
+    }
+    let label = app.label(&chat);
+    open_overlay(
+        app,
+        Overlay::Confirm(Confirm {
+            title: format!("Leave {label}?"),
+            detail: "You'll stop getting its messages, and only someone in it can add you back. \
+                     To tidy it away without leaving, press x to hide it instead."
+                .to_string(),
+            then: Confirmed::Leave(chat.id),
+        }),
+    );
+}
+
+fn leave(app: &mut App, ctx: &Ctx, chat_id: String) {
+    let membership = app
+        .chats()
+        .iter()
+        .find(|c| c.id == chat_id)
+        .zip(app.me.as_deref())
+        .and_then(|(chat, me)| chat.member(me))
+        .and_then(|m| m.id.clone());
+    match (&ctx.client, membership) {
+        (None, _) => apply_event(app, AppEvent::Left(chat_id)),
+        (Some(client), Some(membership)) => {
+            app.toast(ToastKind::Info, "Leaving the chat…", "");
+            spawn_leave(client.clone(), ctx.tx.clone(), chat_id, membership);
+        }
+        (Some(_), None) => {
+            app.fail("could not find your membership in that chat; refresh and try again");
+        }
+    }
+}
+
+/// Open the newest link on screen in the browser.
+fn open_link(app: &mut App) {
+    let Some(link) = app.links.last().cloned() else {
+        app.toast(ToastKind::Info, "No link on screen", "scroll to one and press o");
+        return;
+    };
+    if open_in_browser(&link) {
+        app.toast(ToastKind::Success, "Opened in your browser", link);
+    } else {
+        app.fail(format!("could not open {link}"));
+    }
 }
 
 /// Fetch a chat's newest page, unless a fetch is already on its way.
@@ -1149,8 +1352,60 @@ fn describe(err: &boomslang::error::Error) -> String {
 fn held_ids(app: &App, chat_id: &str) -> HashSet<String> {
     app.cache
         .history(chat_id)
-        .map(|h| h.messages.iter().map(|m| m.id.clone()).collect())
-        .unwrap_or_default()
+        .map_or_else(HashSet::new, |h| h.messages.iter().map(|m| m.id.clone()).collect())
+}
+
+/// A fresh chat list arrived.
+fn chats_arrived(app: &mut App, chats: Vec<Chat>) {
+    let before: HashMap<String, Option<DateTime<Utc>>> = app
+        .chats()
+        .iter()
+        .map(|c| (c.id.clone(), c.last_activity()))
+        .collect();
+    let was_live = app.live;
+    app.busy = false;
+    app.error = None;
+    app.live = true;
+    app.last_sync = Some(Instant::now());
+    app.set_chats(chats);
+    app.status = format!("{} chats", app.chats().len());
+    if was_live {
+        announce(app, &before);
+    }
+    if app.selected_history().is_none() && app.pending_load.is_none() {
+        app.pending_load = Some(Instant::now());
+    }
+}
+
+/// A chat's newest page arrived: merge it, and make what is new to the
+/// open chat glow, count below the fold and notify.
+fn messages_arrived(app: &mut App, chat_id: &str, page: MessagePage) {
+    app.loading.remove(chat_id);
+    let before = held_ids(app, chat_id);
+    app.cache.merge_latest(chat_id, page);
+    let selected = app.selected_chat_id().as_deref() == Some(chat_id);
+    if !before.is_empty() && selected {
+        let me = app.me.clone();
+        let added: Vec<String> = app.cache.history(chat_id).map_or_else(Vec::new, |h| {
+            h.messages
+                .iter()
+                .filter(|m| !before.contains(&m.id) && m.author_id() != me.as_deref())
+                .map(|m| m.id.clone())
+                .collect()
+        });
+        if !added.is_empty() {
+            if app.scroll > 0 {
+                app.new_below += added.len();
+            }
+            if app.notify && !app.term_focused {
+                notify("boomslang", &format!("{} new in the open chat", added.len()));
+            }
+            app.freshen(added);
+        }
+    }
+    if selected && app.term_focused {
+        app.mark_selected_seen();
+    }
 }
 
 /// Toast (and, in the background, notify) chats that gained a message
@@ -1211,58 +1466,8 @@ fn apply_event(app: &mut App, event: AppEvent) {
             // A cache from another account was just emptied.
             app.set_chats(app.cache.chats.clone());
         }
-        AppEvent::Chats(chats) => {
-            let before: HashMap<String, Option<DateTime<Utc>>> = app
-                .chats()
-                .iter()
-                .map(|c| (c.id.clone(), c.last_activity()))
-                .collect();
-            let was_live = app.live;
-            app.busy = false;
-            app.error = None;
-            app.live = true;
-            app.last_sync = Some(Instant::now());
-            app.set_chats(chats);
-            app.status = format!("{} chats", app.chats().len());
-            if was_live {
-                announce(app, &before);
-            }
-            if app.selected_history().is_none() && app.pending_load.is_none() {
-                app.pending_load = Some(Instant::now());
-            }
-        }
-        AppEvent::Messages(chat_id, page) => {
-            app.loading.remove(&chat_id);
-            let before = held_ids(app, &chat_id);
-            app.cache.merge_latest(&chat_id, page);
-            let selected = app.selected_chat_id().as_deref() == Some(chat_id.as_str());
-            if !before.is_empty() && selected {
-                let me = app.me.clone();
-                let added: Vec<String> = app
-                    .cache
-                    .history(&chat_id)
-                    .map(|h| {
-                        h.messages
-                            .iter()
-                            .filter(|m| !before.contains(&m.id) && m.author_id() != me.as_deref())
-                            .map(|m| m.id.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !added.is_empty() {
-                    if app.scroll > 0 {
-                        app.new_below += added.len();
-                    }
-                    if app.notify && !app.term_focused {
-                        notify("boomslang", &format!("{} new in the open chat", added.len()));
-                    }
-                    app.freshen(added);
-                }
-            }
-            if selected && app.term_focused {
-                app.mark_selected_seen();
-            }
-        }
+        AppEvent::Chats(chats) => chats_arrived(app, chats),
+        AppEvent::Messages(chat_id, page) => messages_arrived(app, &chat_id, page),
         AppEvent::MessagesFailed(chat_id, message) => {
             app.loading.remove(&chat_id);
             app.fail(message);
@@ -1305,11 +1510,38 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.status = format!("call {} is {}", call.id, call.state());
             app.toast(ToastKind::Info, "Call", app.status.clone());
         }
+        AppEvent::HideFailed(chat_id, hidden, message) => {
+            app.set_hidden(&chat_id, !hidden);
+            app.fail(message);
+        }
+        AppEvent::Left(chat_id) => {
+            let label = app
+                .chats()
+                .iter()
+                .find(|c| c.id == chat_id)
+                .map_or_else(|| "the chat".to_string(), |c| app.label(c));
+            app.remove_chat(&chat_id);
+            app.toast(ToastKind::Success, format!("Left {label}"), "");
+        }
         AppEvent::Failed(message) => {
             app.busy = false;
             app.fail(message);
         }
     }
+}
+
+/// An error from a call that needs a permission the default sign-in does
+/// not ask for, with what to do about a refusal.
+fn needs_scope(err: &boomslang::error::Error, scope: &str, admin: bool) -> String {
+    let refused = matches!(err, boomslang::error::Error::Api { status: 403, code: _, message: _ });
+    if !refused {
+        return describe(err);
+    }
+    let consent = if admin { " (it needs an administrator's consent)" } else { "" };
+    format!(
+        "{} — this needs the {scope} permission{consent}: add it to scopes under [auth] in config.toml, then run \"boomslang login\"",
+        describe(err)
+    )
 }
 
 fn spawn_me(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>) {
@@ -1392,6 +1624,36 @@ fn spawn_send(
     });
 }
 
+fn spawn_hide(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    chat_id: String,
+    user: UserIdentity,
+    hidden: bool,
+) {
+    tokio::spawn(async move {
+        if let Err(err) = client.set_chat_hidden(&chat_id, &user, hidden).await {
+            let message = needs_scope(&err, "Chat.ReadWrite", false);
+            drop(tx.send(AppEvent::HideFailed(chat_id, hidden, message)));
+        }
+    });
+}
+
+fn spawn_leave(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    chat_id: String,
+    membership_id: String,
+) {
+    tokio::spawn(async move {
+        let event = match client.leave_chat(&chat_id, &membership_id).await {
+            Ok(()) => AppEvent::Left(chat_id),
+            Err(err) => AppEvent::Failed(needs_scope(&err, "ChatMember.ReadWrite", true)),
+        };
+        drop(tx.send(event));
+    });
+}
+
 fn spawn_call(
     client: Arc<TeamsClient>,
     tx: mpsc::UnboundedSender<AppEvent>,
@@ -1448,6 +1710,66 @@ mod tests {
     }
 
     #[test]
+    fn leaving_waits_for_a_yes() {
+        let mut app = app_with_chats();
+        app.overlay = Overlay::Confirm(Confirm {
+            title: "Leave alpha?".into(),
+            detail: String::new(),
+            then: Confirmed::Leave("alpha".into()),
+        });
+        // Enter and stray letters do nothing.
+        assert!(handle_key(&mut app, key(KeyCode::Enter)).is_none());
+        assert!(handle_key(&mut app, key(KeyCode::Char('x'))).is_none());
+        assert!(app.overlay_is_open());
+        let answer = handle_key(&mut app, key(KeyCode::Char('y')));
+        assert!(matches!(&answer, Some(Action::Leave(id)) if id == "alpha"), "{answer:?}");
+        assert!(!app.overlay_is_open());
+    }
+
+    #[test]
+    fn no_or_escape_leaves_nothing() {
+        for answer in [KeyCode::Char('n'), KeyCode::Esc] {
+            let mut app = app_with_chats();
+            app.overlay = Overlay::Confirm(Confirm {
+                title: String::new(),
+                detail: String::new(),
+                then: Confirmed::Leave("alpha".into()),
+            });
+            assert!(handle_key(&mut app, key(answer)).is_none());
+            assert!(!app.overlay_is_open());
+        }
+    }
+
+    #[test]
+    fn a_leave_in_the_demo_happens_locally() {
+        let mut app = app_with_chats();
+        apply_event(&mut app, AppEvent::Left("beta".into()));
+        assert!(app.chats().iter().all(|c| c.id != "beta"));
+    }
+
+    #[test]
+    fn a_refused_hide_comes_back_with_the_scope_to_add() {
+        let mut app = app_with_chats();
+        app.set_hidden("beta", true);
+        let err = boomslang::error::Error::Api {
+            code: "Forbidden".into(),
+            message: "Missing scope permissions on the request.".into(),
+            status: 403,
+        };
+        let message = needs_scope(&err, "Chat.ReadWrite", false);
+        assert!(message.contains("Chat.ReadWrite"), "{message}");
+        apply_event(&mut app, AppEvent::HideFailed("beta".into(), true, message));
+        assert_eq!(app.visible_chats().len(), 3);
+        assert!(app.error.is_some());
+    }
+
+    #[test]
+    fn hide_and_leave_commands_map_to_actions() {
+        assert!(matches!(command_action("/hide"), Action::ToggleHidden));
+        assert!(matches!(command_action("/leave"), Action::AskLeave));
+    }
+
+    #[test]
     fn typing_q_in_compose_writes_a_q() {
         let mut app = app_with_chats();
         app.focus = Focus::Compose;
@@ -1465,10 +1787,8 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Char('a')));
         handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
         handle_key(&mut app, key(KeyCode::Char('b')));
-        match handle_key(&mut app, key(KeyCode::Enter)) {
-            Some(Action::Send(text)) => assert_eq!(text, "a\nb"),
-            other => panic!("expected a send, got {other:?}"),
-        }
+        let sent = handle_key(&mut app, key(KeyCode::Enter));
+        assert!(matches!(&sent, Some(Action::Send(text)) if text == "a\nb"), "{sent:?}");
     }
 
     #[test]

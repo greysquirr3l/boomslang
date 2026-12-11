@@ -59,9 +59,16 @@ and call signalling — in the terminal.
   (light) and `mono`. `T` cycles them. Written in 24-bit colour and mapped
   onto the 256-colour palette for terminals without it, Apple's Terminal
   included. `NO_COLOR` selects `mono`.
-- **Search and compose.** `f` filters chats by name or member as you type.
+- **Search and compose.** `f` fuzzy-searches chats by name or member as you type (`gh` finds "Grace Hopper"), best match first, with the matched letters highlighted.
   The editor has a real cursor, word motions, multi-line messages
   (`⌥⏎`/`⇧⏎`), bracketed paste and `:shortcode:` emoji.
+- **Pins.** `p` (or `/pin`) pins the selected chat to the top of the list,
+  and again unpins it. Pins are kept in `pins.json` beside the config.
+- **Hide and leave.** `x` (or `/hide`) hides the selected chat; it comes
+  back when someone writes in it, and a search with `f` still finds it, where
+  `x` shows it again. `X` (or `/leave`) leaves a group chat, after asking.
+  Leaving needs a permission the default sign-in leaves out — see
+  [Optional permissions](#optional-permissions).
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
   focus panes. Narrow terminals show one pane at a time.
 
@@ -116,13 +123,21 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | Permission | Why |
    | --- | --- |
    | `User.Read` | who am I |
-   | `Chat.Read` | read chats and their messages |
+   | `Chat.ReadWrite` | read chats and their messages; hide chats |
    | `ChatMessage.Send` | send messages |
    | `Presence.Read.All` | presence |
 
-   Leave `Chat.ReadWrite` out unless you widen the client — `Chat.Read`
-   plus `ChatMessage.Send` covers everything boomslang does, and the
-   narrower consent is easier to grant.
+   None of these needs an administrator: anyone can consent to them for
+   themselves.
+
+   #### Optional permissions
+
+   | Permission | Unlocks | Admin consent |
+   | --- | --- | --- |
+   | `ChatMember.ReadWrite` | leaving group chats (`X`) | yes |
+
+   To use it, add it here and to `scopes` in the config, then run
+   `boomslang login` again. Without it, `X` says what is missing.
 
    You can also leave this step out entirely. A permission that is not
    pre-registered is asked for on the consent screen the first time
@@ -145,7 +160,7 @@ The config lives at `~/.config/boomslang/config.toml`:
 [auth]
 client_id = "00000000-0000-0000-0000-000000000000"   # your app registration
 tenant = "common"                                    # or a tenant id
-scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.Read", "ChatMessage.Send", "Presence.Read.All"]
+scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "ChatMessage.Send", "Presence.Read.All"]
 client_secret = "…only for the call paths…"          # optional
 
 [graph]

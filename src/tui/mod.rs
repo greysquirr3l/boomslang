@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod demo;
+pub mod fuzzy;
 pub mod fx;
 pub mod messages;
 pub mod sidebar;
