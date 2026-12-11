@@ -11,6 +11,7 @@ use cornichon::{ColorDepth, Density, Motion, Palette, TextEditor, ToastKind, Toa
 
 use crate::api::chats::Chat;
 use crate::cache::{History, MessageCache};
+use crate::images;
 use crate::mentions::DraftMention;
 use crate::tui::fuzzy;
 use crate::tui::mentions::MentionPicker;
@@ -198,6 +199,15 @@ pub struct App {
     pub last_sync: Option<Instant>,
     /// Where the unread run of the open chat starts.
     pub divider: Option<(String, DateTime<Utc>)>,
+    /// The pictures already fetched, by the url they came from.
+    pub images: images::Cache,
+    /// The pictures being fetched, so they are not fetched twice.
+    pub image_loading: HashSet<String>,
+    /// The pictures that could not be fetched, so they are not tried
+    /// again and again.
+    pub image_failed: HashSet<String>,
+    /// The chat and message count the pictures were last looked for in.
+    pub image_scan: Option<(String, usize)>,
     /// Whether to raise desktop notifications through the terminal.
     pub notify: bool,
     /// Whether a live chat list has arrived this session.
@@ -253,6 +263,10 @@ impl App {
             pins_changed: false,
             collapsed: Vec::new(),
             sections_changed: false,
+            images: images::Cache::default(),
+            image_loading: HashSet::new(),
+            image_failed: HashSet::new(),
+            image_scan: None,
             sidebar_offset: 0,
             sidebar_hits: Vec::new(),
             selected_thread: None,

@@ -239,6 +239,18 @@ impl ChatMessage {
         })
     }
 
+    /// The pictures the message carries, as the urls they live at.
+    ///
+    /// Teams keeps a pasted picture as hosted content on the message
+    /// and links to it from the body; the link is the only way back to
+    /// it, so a message with no link has no picture to show.
+    pub fn images(&self) -> Vec<String> {
+        let Some(body) = self.body.as_ref().and_then(|body| body.content.as_deref()) else {
+            return Vec::new();
+        };
+        hosted_content(body)
+    }
+
     /// The message this one replies to, when it quotes one.
     pub fn quoted_reply(&self) -> Option<QuotedReply> {
         let attachment = self
@@ -832,6 +844,52 @@ impl<'a> Chats<'a> {
     }
 }
 
+/// The hosted content a body links to: the pictures pasted into it.
+///
+/// Teams puts the picture itself on the message and leaves a link to
+/// it in the body, so the link is all there is to fetch.
+fn hosted_content(body: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut rest = body;
+    while let Some(at) = rest.find("<img") {
+        let tag = &rest[at..];
+        rest = &rest[at + 4..];
+        let Some(end) = tag.find('>') else {
+            break;
+        };
+        let Some(src) = attribute(&tag[..end], "src") else {
+            continue;
+        };
+        if src.contains("/hostedContents/") && !urls.contains(&src) {
+            urls.push(src);
+        }
+    }
+    urls
+}
+
+/// The value of an attribute in a tag.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let mut from = 0;
+    while let Some(at) = tag[from..].find(name) {
+        let at = from + at;
+        from = at + name.len();
+        let spaced = tag[..at].chars().next_back().is_some_and(char::is_whitespace);
+        let after = tag[at + name.len()..].trim_start();
+        if !spaced || !after.starts_with('=') {
+            continue;
+        }
+        let value = after[1..].trim_start();
+        let quote = value.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let value = &value[1..];
+        let end = value.find(quote)?;
+        return Some(value[..end].replace("&amp;", "&"));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -986,6 +1044,30 @@ mod tests {
     fn an_image_only_message_still_says_something() {
         let m = message("<p><img src=\"x\"></p>", "html");
         assert_eq!(m.text(), "[image]");
+    }
+
+    #[test]
+    fn a_message_knows_the_pictures_it_carries() {
+        let url = "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc";
+        let m = message(
+            &format!("<p>look</p><p><img src=\"{url}\"></p>"),
+            "html",
+        );
+        assert_eq!(m.images(), vec![url.to_string()]);
+    }
+
+    #[test]
+    fn only_the_pictures_teams_hosts_are_looked_for() {
+        let m = message(
+            "<p><img src=\"https://example.com/cat.png\"></p><p><img src=\"https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc\"></p>",
+            "html",
+        );
+        assert_eq!(
+            m.images(),
+            vec![
+                "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc".to_string()
+            ]
+        );
     }
 
     #[test]

@@ -85,6 +85,9 @@ and call signalling — in the terminal.
   Search finds channels by name or team. Reading a channel needs a
   permission that takes an administrator's consent — see
   [Optional permissions](#optional-permissions).
+- **Pictures.** A picture pasted into a chat is drawn in the message, small
+  but true to its colours, two pixels to a cell. It comes down in the
+  background, so the conversation keeps moving while it does.
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
   focus panes. Clicking a section heading folds that section away, and
   clicking it again opens it — the arrow beside the name says which way

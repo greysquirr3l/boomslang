@@ -17,6 +17,7 @@ pub mod auth;
 pub mod config;
 pub mod cornichon_menu;
 pub mod error;
+pub mod images;
 pub mod listfile;
 pub mod mentions;
 pub mod pins;

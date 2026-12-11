@@ -100,6 +100,22 @@ impl GraphClient {
         Ok(value)
     }
 
+    /// The bytes at `url`, for a picture rather than a document.
+    ///
+    /// The url may be absolute, which is how the hosted content of a
+    /// message is reached.
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        let authorization = self.authorization().await?;
+        let resp = self
+            .http
+            .get(self.url(url))
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .send()
+            .await?;
+        let resp = Self::check(resp).await?;
+        Ok(resp.bytes().await?.into())
+    }
+
     pub async fn post<B: Serialize + ?Sized + Send + Sync, T: DeserializeOwned + Send>(
         &self,
         path: &str,

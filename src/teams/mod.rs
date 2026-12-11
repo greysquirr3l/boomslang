@@ -276,6 +276,16 @@ impl TeamsClient {
         self.graph.get("/me?$select=id,displayName").await
     }
 
+    /// The bytes of a picture hosted on Graph.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses.
+    pub async fn image_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        self.graph.get_bytes(url).await
+    }
+
     /// Sends a message to a chat.
     ///
     /// # Errors

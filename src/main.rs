@@ -38,6 +38,7 @@ use boomslang::auth::SessionStore;
 use boomslang::cache::{MessageCache, Older};
 use boomslang::config::Config;
 use boomslang::cornichon_menu::{chat_picker, command_menu};
+use boomslang::images::Thumb;
 use boomslang::mentions::DraftMention;
 use boomslang::teams::TeamsClient;
 use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
@@ -143,6 +144,10 @@ enum AppEvent {
     HideFailed(String, bool, String),
     /// The signed-in person is no longer in this chat.
     Left(String),
+    /// A picture finished downloading.
+    Image(String, Thumb),
+    /// A picture could not be fetched.
+    ImageFailed(String),
     Failed(String),
 }
 
@@ -631,6 +636,7 @@ async fn event_loop(
                 }
             }
         }
+        request_images(&mut app, ctx);
         if app.should_quit {
             break Ok(());
         }
@@ -1738,10 +1744,69 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.remove_chat(&chat_id);
             app.toast(ToastKind::Success, format!("Left {label}"), "");
         }
+        AppEvent::Image(url, thumb) => {
+            app.image_loading.remove(&url);
+            app.image_failed.remove(&url);
+            app.images.put(&url, thumb);
+        }
+        AppEvent::ImageFailed(url) => {
+            app.image_loading.remove(&url);
+            app.image_failed.insert(url);
+        }
         AppEvent::Failed(message) => {
             app.busy = false;
             app.fail(message);
         }
+    }
+}
+
+/// Fetch the pictures the open chat shows.
+///
+/// Teams keeps a pasted picture as hosted content and links to it from
+/// the message body; the bytes come down in the background, so the
+/// conversation stays responsive while they do.
+fn request_images(app: &mut App, ctx: &Ctx) {
+    let Some(client) = ctx.client.clone() else {
+        return;
+    };
+    let Some(chat_id) = app.selected_chat_id() else {
+        return;
+    };
+    let Some(history) = app.selected_history() else {
+        return;
+    };
+    let count = history.messages.len();
+    if app.image_scan.as_ref() == Some(&(chat_id.clone(), count)) {
+        // Nothing new to look at since the last time round.
+        return;
+    }
+    let urls: Vec<String> = history
+        .messages
+        .iter()
+        .flat_map(boomslang::api::chats::ChatMessage::images)
+        .collect();
+    app.image_scan = Some((chat_id, count));
+    for url in urls {
+        if app.images.get(&url).is_some()
+            || app.image_loading.contains(&url)
+            || app.image_failed.contains(&url)
+        {
+            continue;
+        }
+        app.image_loading.insert(url.clone());
+        let tx = ctx.tx.clone();
+        let client = client.clone();
+        tokio::spawn(async move {
+            let event = match client
+                .image_bytes(&url)
+                .await
+                .and_then(|bytes| boomslang::images::decode(&bytes))
+            {
+                Ok(thumb) => AppEvent::Image(url, thumb),
+                Err(_) => AppEvent::ImageFailed(url),
+            };
+            let _ = tx.send(event);
+        });
     }
 }
 

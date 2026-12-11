@@ -397,6 +397,8 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
         t,
         threads: chat.as_ref().is_some_and(Chat::is_channel),
         selected_thread: app.selected_thread.as_deref(),
+        images: &app.images,
+        depth: app.depth,
     };
     let rendered = messages::render(&view);
 

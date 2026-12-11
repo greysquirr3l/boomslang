@@ -16,19 +16,29 @@ use cornichon::domain::color::mix;
 use cornichon::domain::motion::ease_out_cubic;
 use cornichon::domain::rich::{self, RichLine};
 use cornichon::domain::text::truncate;
-use cornichon::{Density, Motion, Palette};
+use cornichon::{ColorDepth, Density, Motion, Palette};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use crate::api::chats::ChatMessage;
 use crate::cache::{History, Older};
+use crate::images;
 
 /// Columns to the left of other people's bubbles: the avatar's.
 const GUTTER: usize = 6;
 
 /// Messages from one person this close together share a bubble.
 const GROUP_MINUTES: i64 = 5;
+
+/// The widest a picture is drawn, in cells.
+const MAX_PICTURE_COLS: usize = 44;
+
+/// The tallest a picture is drawn, in rows.
+const MAX_PICTURE_ROWS: usize = 12;
+
+/// The character that draws the upper half of a cell.
+const HALF_BLOCK: &str = "▀";
 
 /// What the pane needs to draw a conversation.
 pub struct View<'a> {
@@ -54,6 +64,10 @@ pub struct View<'a> {
     pub threads: bool,
     /// The thread picked in a channel, by its root post.
     pub selected_thread: Option<&'a str>,
+    /// The pictures already fetched.
+    pub images: &'a images::Cache,
+    /// How much colour the terminal can show.
+    pub depth: ColorDepth,
 }
 
 /// The pane's rows and the links on them.
@@ -190,7 +204,15 @@ fn message_rows(message: &ChatMessage, view: &View<'_>, width: usize, bg: Color)
         .as_ref()
         .and_then(|b| b.content_type.as_deref())
         .is_some_and(|t| t.eq_ignore_ascii_case("html"));
+    let pictures = message.images();
     for line in rich::parse(content, is_html) {
+        // The parser leaves a placeholder where a picture was; the
+        // picture itself is drawn below.
+        let line = if pictures.is_empty() {
+            line
+        } else {
+            without_picture_placeholders(line)
+        };
         for styled in styled_rows(&line, width, theme, theme.text, bg) {
             rows.push(Row {
                 row: BubbleRow {
@@ -221,6 +243,10 @@ fn message_rows(message: &ChatMessage, view: &View<'_>, width: usize, bg: Color)
         ));
     }
 
+    for url in &pictures {
+        rows.extend(picture_rows(url, view, width, bg));
+    }
+
     if rows.is_empty() {
         rows.push(Row::plain("(empty message)".into(), muted_italic, bg));
     }
@@ -237,6 +263,93 @@ fn message_rows(message: &ChatMessage, view: &View<'_>, width: usize, bg: Color)
         last.row.width += 2;
     }
     rows
+}
+
+/// The picture a message carries, drawn as a grid of half blocks.
+///
+/// A cell holds two pixels: the upper one in the foreground and the
+/// lower one in the background, which is what the half block does.
+fn picture_rows(url: &str, view: &View<'_>, width: usize, bg: Color) -> Vec<Row> {
+    let Some(picture) = view.images.get(url) else {
+        // Not here yet. A quiet line, so the message does not jump when
+        // the picture arrives.
+        return vec![Row::plain(
+            "▒ fetching the picture…".to_string(),
+            Style::default().fg(view.theme.faint),
+            bg,
+        )];
+    };
+    let cols = width.min(MAX_PICTURE_COLS);
+    let rows = images::rows_for(picture, cols).min(MAX_PICTURE_ROWS);
+    images::cells(picture, cols, rows)
+        .into_iter()
+        .map(|line| {
+            let spans = line
+                .into_iter()
+                .map(|(top, bottom)| {
+                    Span::styled(
+                        HALF_BLOCK,
+                        Style::default()
+                            .fg(pixel_color(top, view.depth, bg))
+                            .bg(pixel_color(bottom, view.depth, bg)),
+                    )
+                })
+                .collect();
+            Row {
+                row: BubbleRow::new(spans, bg),
+                links: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// The rich parser's stand-in for a picture, which the picture itself
+/// replaces.
+fn without_picture_placeholders(line: RichLine) -> RichLine {
+    RichLine {
+        kind: line.kind,
+        segs: line
+            .segs
+            .into_iter()
+            .filter(|seg| !is_placeholder(&seg.text))
+            .collect(),
+    }
+}
+
+/// Whether the text is the placeholder the parser leaves for a picture.
+fn is_placeholder(text: &str) -> bool {
+    let text = text.trim();
+    text == "[image]" || text.starts_with("[image:")
+}
+
+/// The colour of one pixel, at the depth the terminal can show.
+///
+/// The picture is drawn over the bubble, so a transparent pixel shows
+/// the bubble's own colour.
+fn pixel_color(pixel: [u8; 4], depth: ColorDepth, bg: Color) -> Color {
+    let [r, g, b, a] = pixel;
+    let (r, g, b) = match bg {
+        Color::Rgb(under_r, under_g, under_b) if a < 255 => (
+            blend(r, a, under_r),
+            blend(g, a, under_g),
+            blend(b, a, under_b),
+        ),
+        _ => (r, g, b),
+    };
+    if depth == ColorDepth::TrueColor {
+        return Color::Rgb(r, g, b);
+    }
+    // The 256-colour cube.
+    let level = |value: u8| u16::from(value) * 5 / 255;
+    let index = 16 + 36 * level(r) + 6 * level(g) + level(b);
+    Color::Indexed(u8::try_from(index).unwrap_or(0))
+}
+
+/// One colour over another, by how opaque the first is.
+fn blend(over: u8, alpha: u8, under: u8) -> u8 {
+    let alpha = u16::from(alpha);
+    let value = (u16::from(over) * alpha + u16::from(under) * (255 - alpha)) / 255;
+    u8::try_from(value).unwrap_or(0)
 }
 
 /// A full-width rule naming the day, centred.
@@ -717,6 +830,8 @@ pub fn render(view: &View<'_>) -> Rendered {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
     use chrono::TimeZone;
 
     use super::*;
@@ -744,6 +859,17 @@ mod tests {
     }
 
     fn view<'a>(history: &'a History, glow: &'a HashMap<String, f32>, width: usize) -> View<'a> {
+        static CACHE: OnceLock<images::Cache> = OnceLock::new();
+        let cache = CACHE.get_or_init(images::Cache::default);
+        view_with(history, glow, cache, width)
+    }
+
+    fn view_with<'a>(
+        history: &'a History,
+        glow: &'a HashMap<String, f32>,
+        cache: &'a images::Cache,
+        width: usize,
+    ) -> View<'a> {
         View {
             history: Some(history),
             me: Some("Nick Campbell"),
@@ -760,6 +886,8 @@ mod tests {
             t: 0.0,
             threads: false,
             selected_thread: None,
+            images: cache,
+            depth: ColorDepth::TrueColor,
         }
     }
 
@@ -785,6 +913,33 @@ mod tests {
             })
             .collect();
         history(vec![root])
+    }
+
+    #[test]
+    fn a_picture_is_drawn_where_the_placeholder_was() {
+        let url = "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc";
+        let body = format!("<p>look at this</p><p><img src=\"{url}\"></p>");
+        let h = history(vec![message("1", "Steven Baker", 7, &body)]);
+        let glow = HashMap::new();
+        let mut cache = images::Cache::default();
+        cache.put(url, images::Thumb::solid(4, 2, [10, 20, 30, 255]));
+        let rows = text(&render(&view_with(&h, &glow, &cache, 60)));
+        let drawn = rows.iter().filter(|row| row.contains(HALF_BLOCK)).count();
+        assert!(drawn > 0, "{rows:#?}");
+        // The placeholder is gone, and what was said is still there.
+        assert!(!rows.join("\n").contains("[image]"), "{rows:#?}");
+        assert!(rows.join("\n").contains("look at this"), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_picture_that_has_not_arrived_says_so() {
+        let url = "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc";
+        let body = format!("<p><img src=\"{url}\"></p>");
+        let h = history(vec![message("1", "Steven Baker", 7, &body)]);
+        let glow = HashMap::new();
+        let cache = images::Cache::default();
+        let rows = text(&render(&view_with(&h, &glow, &cache, 60)));
+        assert!(rows.join("\n").contains("fetching the picture"), "{rows:#?}");
     }
 
     #[test]
