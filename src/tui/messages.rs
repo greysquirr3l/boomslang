@@ -6,7 +6,7 @@
 //! is what a Teams message carries — replies, reactions, mentions, files,
 //! edits, importance, events — and how a conversation is grouped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use cornichon::adapters::ratatui::bubble::{Bubble, BubbleRow, Side};
@@ -68,6 +68,10 @@ pub struct View<'a> {
     pub images: &'a images::Cache,
     /// How much colour the terminal can show.
     pub depth: ColorDepth,
+    /// How pictures are drawn.
+    pub picture_mode: images::Pictures,
+    /// The pictures that could not be fetched.
+    pub failed: &'a HashSet<String>,
 }
 
 /// The pane's rows and the links on them.
@@ -265,23 +269,44 @@ fn message_rows(message: &ChatMessage, view: &View<'_>, width: usize, bg: Color)
     rows
 }
 
-/// The picture a message carries, drawn as a grid of half blocks.
+/// The picture a message carries.
 ///
-/// A cell holds two pixels: the upper one in the foreground and the
-/// lower one in the background, which is what the half block does.
+/// The picture is drawn as a grid of half blocks, where a cell holds
+/// two pixels: the upper one in the foreground and the lower one in
+/// the background. Under it is a link to the picture itself, for the
+/// times the blocks are not enough.
 fn picture_rows(url: &str, view: &View<'_>, width: usize, bg: Color) -> Vec<Row> {
-    let Some(picture) = view.images.get(url) else {
-        // Not here yet. A quiet line, so the message does not jump when
-        // the picture arrives.
-        return vec![Row::plain(
-            "▒ fetching the picture…".to_string(),
-            Style::default().fg(view.theme.faint),
-            bg,
-        )];
+    let Some(picture) = view.images.picture(url) else {
+        return waiting(view, bg, url);
     };
+    let mut rows = Vec::new();
+    if view.picture_mode != images::Pictures::Link {
+        rows.extend(block_rows(&picture.thumb, view, width, bg));
+    }
+    if view.picture_mode != images::Pictures::Blocks
+        && let Some(link) = picture.link.as_ref()
+    {
+        rows.push(Row {
+            row: BubbleRow::new(
+                vec![Span::styled(
+                    "[image]".to_string(),
+                    Style::default()
+                        .fg(view.theme.link)
+                        .add_modifier(Modifier::UNDERLINED),
+                )],
+                bg,
+            ),
+            links: vec![link.clone()],
+        });
+    }
+    rows
+}
+
+/// The picture, as a grid of half blocks.
+fn block_rows(thumb: &images::Thumb, view: &View<'_>, width: usize, bg: Color) -> Vec<Row> {
     let cols = width.min(MAX_PICTURE_COLS);
-    let rows = images::rows_for(picture, cols).min(MAX_PICTURE_ROWS);
-    images::cells(picture, cols, rows)
+    let rows = images::rows_for(thumb, cols).min(MAX_PICTURE_ROWS);
+    images::cells(thumb, cols, rows)
         .into_iter()
         .map(|line| {
             let spans = line
@@ -301,6 +326,22 @@ fn picture_rows(url: &str, view: &View<'_>, width: usize, bg: Color) -> Vec<Row>
             }
         })
         .collect()
+}
+
+/// The line that stands in for a picture that is not here yet.
+///
+/// A quiet line, so the message does not jump when the picture arrives.
+fn waiting(view: &View<'_>, bg: Color, url: &str) -> Vec<Row> {
+    let text = if view.failed.contains(url) {
+        "▒ the picture could not be fetched"
+    } else {
+        "▒ fetching the picture…"
+    };
+    vec![Row::plain(
+        text.to_string(),
+        Style::default().fg(view.theme.faint),
+        bg,
+    )]
 }
 
 /// The rich parser's stand-in for a picture, which the picture itself
@@ -888,7 +929,15 @@ mod tests {
             selected_thread: None,
             images: cache,
             depth: ColorDepth::TrueColor,
+            picture_mode: images::Pictures::Both,
+            failed: failed(),
         }
+    }
+
+    /// The pictures that could not be fetched.
+    fn failed() -> &'static HashSet<String> {
+        static FAILED: OnceLock<HashSet<String>> = OnceLock::new();
+        FAILED.get_or_init(HashSet::new)
     }
 
     fn text(rendered: &Rendered) -> Vec<String> {
@@ -922,13 +971,75 @@ mod tests {
         let h = history(vec![message("1", "Steven Baker", 7, &body)]);
         let glow = HashMap::new();
         let mut cache = images::Cache::default();
-        cache.put(url, images::Thumb::solid(4, 2, [10, 20, 30, 255]));
+        cache.put(
+            url,
+            images::Thumb::solid(4, 2, [10, 20, 30, 255]),
+            None,
+        );
         let rows = text(&render(&view_with(&h, &glow, &cache, 60)));
         let drawn = rows.iter().filter(|row| row.contains(HALF_BLOCK)).count();
         assert!(drawn > 0, "{rows:#?}");
         // The placeholder is gone, and what was said is still there.
         assert!(!rows.join("\n").contains("[image]"), "{rows:#?}");
         assert!(rows.join("\n").contains("look at this"), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_picture_comes_with_a_link_to_it() {
+        let url = "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc";
+        let body = format!("<p>look at this</p><p><img src=\"{url}\"></p>");
+        let h = history(vec![message("1", "Steven Baker", 7, &body)]);
+        let glow = HashMap::new();
+        let mut cache = images::Cache::default();
+        cache.put(
+            url,
+            images::Thumb::solid(4, 2, [10, 20, 30, 255]),
+            Some("file:///tmp/picture.png".to_string()),
+        );
+        let rendered = render(&view_with(&h, &glow, &cache, 60));
+        let rows = text(&rendered);
+        // The picture is still drawn, and there is a way to see it
+        // properly as well.
+        assert!(rows.join("\n").contains(HALF_BLOCK), "{rows:#?}");
+        assert!(rows.join("\n").contains("[image]"), "{rows:#?}");
+        assert!(
+            rendered
+                .links
+                .iter()
+                .any(|(_, link)| link == "file:///tmp/picture.png"),
+            "{:?}",
+            rendered.links
+        );
+    }
+
+    #[test]
+    fn a_picture_can_be_a_link() {
+        let url = "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc";
+        let body = format!("<p>look at this</p><p><img src=\"{url}\"></p>");
+        let h = history(vec![message("1", "Steven Baker", 7, &body)]);
+        let glow = HashMap::new();
+        let mut cache = images::Cache::default();
+        cache.put(
+            url,
+            images::Thumb::solid(4, 2, [10, 20, 30, 255]),
+            Some("file:///tmp/picture.png".to_string()),
+        );
+        let mut v = view_with(&h, &glow, &cache, 60);
+        v.picture_mode = images::Pictures::Link;
+        let rendered = render(&v);
+        let rows = text(&rendered);
+        // Only the link, no blocks of our own.
+        let blocks = rows.join("\n").matches(HALF_BLOCK).count();
+        assert!(blocks < 100, "{rows:#?}");
+        assert!(rows.join("\n").contains("[image]"), "{rows:#?}");
+        assert!(
+            rendered
+                .links
+                .iter()
+                .any(|(_, link)| link == "file:///tmp/picture.png"),
+            "{:?}",
+            rendered.links
+        );
     }
 
     #[test]

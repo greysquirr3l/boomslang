@@ -92,7 +92,10 @@ and call signalling — in the terminal.
   [Optional permissions](#optional-permissions).
 - **Pictures.** A picture pasted into a chat is drawn in the message, small
   but true to its colours, two pixels to a cell. It comes down in the
-  background, so the conversation keeps moving while it does.
+  background, so the conversation keeps moving while it does. Under it
+  is a link to the picture itself, for when the small copy is not
+  enough — `[ui] pictures` can leave the blocks out, or leave the
+  link out, as you please.
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
   focus panes. Clicking a section heading folds that section away, and
   clicking it again opens it — the arrow beside the name says which way

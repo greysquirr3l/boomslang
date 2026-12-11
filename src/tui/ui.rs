@@ -400,6 +400,8 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
         selected_thread: app.selected_thread.as_deref(),
         images: &app.images,
         depth: app.depth,
+        picture_mode: app.picture_mode,
+        failed: &app.image_failed,
     };
     let rendered = messages::render(&view);
 
@@ -424,6 +426,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     // Short conversations sit at the bottom, the way chats read.
     let shown = end - start;
     let top_pad = height.saturating_sub(shown);
+
     let mut lines: Vec<Line> = vec![Line::default(); top_pad];
     lines.extend(rendered.lines.into_iter().skip(start).take(shown));
 
@@ -434,24 +437,37 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 
-    if total > height {
-        let mut state = ScrollbarState::new(app.max_scroll).position(app.max_scroll - app.scroll);
-        frame.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                .begin_symbol(None)
-                .end_symbol(None)
-                .track_symbol(Some("│"))
-                .thumb_symbol("┃")
-                .track_style(Style::default().fg(theme.line))
-                .thumb_style(Style::default().fg(theme.accent)),
-            area.inner(Margin {
-                vertical: 1,
-                horizontal: 0,
-            }),
-            &mut state,
-        );
-    }
+    draw_scrollbar(frame, app, area, total, height, &theme);
     inner
+}
+
+/// The scrollbar down the side of the conversation.
+fn draw_scrollbar(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    total: usize,
+    height: usize,
+    theme: &Palette,
+) {
+    if total <= height {
+        return;
+    }
+    let mut state = ScrollbarState::new(app.max_scroll).position(app.max_scroll - app.scroll);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .thumb_symbol("┃")
+            .track_style(Style::default().fg(theme.line))
+            .thumb_style(Style::default().fg(theme.accent)),
+        area.inner(Margin {
+            vertical: 1,
+            horizontal: 0,
+        }),
+        &mut state,
+    );
 }
 
 /// What the compose box will do with what is written in it.

@@ -5,6 +5,11 @@
 //! shrunk once, here; drawing the message afterwards is a matter of
 //! reading a few pixels out of the result.
 
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use sha2::Digest;
+
 use crate::error::{Error, Result};
 
 /// The longest side a thumbnail keeps, in pixels.
@@ -138,25 +143,91 @@ pub fn cells(thumb: &Thumb, cols: usize, rows: usize) -> Vec<Vec<([u8; 4], [u8; 
         .collect()
 }
 
+/// How pictures are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pictures {
+    /// As coloured blocks, with a link to the picture itself.
+    Both,
+    /// As coloured blocks.
+    Blocks,
+    /// As a link to the picture.
+    Link,
+}
+
+impl Pictures {
+    /// What the setting says.
+    #[must_use]
+    pub fn parse(setting: &str) -> Self {
+        match setting {
+            "blocks" => Self::Blocks,
+            "link" => Self::Link,
+            _ => Self::Both,
+        }
+    }
+}
+
+/// A picture, ready to be drawn.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    /// The picture, shrunk for the block drawing.
+    pub thumb: Thumb,
+    /// A link to the picture on disk, so the picture itself can be seen.
+    pub link: Option<String>,
+}
+
+/// Where pictures are kept, so that a link can point at one.
+pub fn picture_dir() -> Option<PathBuf> {
+    dirs::cache_dir().map(|dir| dir.join("boomslang").join("pictures"))
+}
+
+/// The name a picture is kept under: a digest of where it came from,
+/// and the kind of picture it is.
+pub fn file_name(url: &str, bytes: &[u8]) -> String {
+    let digest = sha2::Sha256::digest(url.as_bytes());
+    let mut name = String::new();
+    for byte in digest {
+        let _ = write!(name, "{byte:02x}");
+    }
+    let kind = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else {
+        "jpg"
+    };
+    format!("{name}.{kind}")
+}
+
+/// Keep a picture on disk, and say where it is.
+pub fn save_picture(dir: &Path, name: &str, bytes: &[u8]) -> Option<String> {
+    std::fs::create_dir_all(dir).ok()?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).ok()?;
+    Some(format!("file://{}", path.display()))
+}
+
 /// The pictures already fetched, oldest first.
 #[derive(Debug, Clone, Default)]
 pub struct Cache {
-    pictures: Vec<(String, Thumb)>,
+    pictures: Vec<(String, Picture)>,
 }
 
 impl Cache {
     /// The picture at `url`, if it has arrived.
     pub fn get(&self, url: &str) -> Option<&Thumb> {
+        self.picture(url).map(|picture| &picture.thumb)
+    }
+
+    /// The whole picture at `url`, if it has arrived.
+    pub fn picture(&self, url: &str) -> Option<&Picture> {
         self.pictures
             .iter()
             .find(|(key, _)| key == url)
-            .map(|(_, thumb)| thumb)
+            .map(|(_, picture)| picture)
     }
 
     /// Keep a picture, dropping the oldest when there are too many.
-    pub fn put(&mut self, url: &str, thumb: Thumb) {
+    pub fn put(&mut self, url: &str, thumb: Thumb, link: Option<String>) {
         self.pictures.retain(|(key, _)| key != url);
-        self.pictures.push((url.to_string(), thumb));
+        self.pictures.push((url.to_string(), Picture { thumb, link }));
         while self.pictures.len() > MAX_PICTURES {
             self.pictures.remove(0);
         }
@@ -239,7 +310,7 @@ mod tests {
         let mut cache = Cache::default();
         assert!(cache.is_empty());
         for i in 0..(MAX_PICTURES + 4) {
-            cache.put(&format!("{i}"), thumb(2, 2));
+            cache.put(&format!("{i}"), thumb(2, 2), None);
         }
         assert_eq!(cache.len(), MAX_PICTURES);
         assert!(cache.get("0").is_none());

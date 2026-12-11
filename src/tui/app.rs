@@ -236,6 +236,8 @@ pub struct App {
     pub notify: bool,
     /// Whether a live chat list has arrived this session.
     pub live: bool,
+    /// How pictures are drawn.
+    pub picture_mode: images::Pictures,
 }
 
 impl Default for App {
@@ -292,6 +294,7 @@ impl App {
             image_loading: HashSet::new(),
             image_failed: HashSet::new(),
             image_scan: None,
+            picture_mode: images::Pictures::Both,
             sidebar_offset: 0,
             sidebar_hits: Vec::new(),
             selected_thread: None,

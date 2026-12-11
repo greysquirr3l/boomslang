@@ -119,6 +119,11 @@ pub struct UiConfig {
     /// message arrives while the window is in the background.
     #[serde(default = "default_true")]
     pub notify: bool,
+    /// How pictures are drawn: `auto` draws them as coloured
+    /// blocks with a link to the picture itself, `blocks` leaves the
+    /// link out, and `link` shows only the link.
+    #[serde(default = "default_pictures")]
+    pub pictures: String,
     /// Show the opening animation while the first chats load.
     #[serde(default = "default_true")]
     pub splash: bool,
@@ -126,6 +131,10 @@ pub struct UiConfig {
 
 fn default_theme() -> String {
     "boomslang".to_string()
+}
+
+fn default_pictures() -> String {
+    "auto".to_string()
 }
 
 fn default_motion() -> String {
@@ -167,6 +176,7 @@ impl Default for UiConfig {
             density: default_density(),
             color: default_color(),
             notify: true,
+            pictures: default_pictures(),
             splash: true,
         }
     }

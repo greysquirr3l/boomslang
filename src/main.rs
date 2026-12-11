@@ -38,7 +38,7 @@ use boomslang::auth::SessionStore;
 use boomslang::cache::{MessageCache, Older};
 use boomslang::config::Config;
 use boomslang::cornichon_menu::{chat_picker, command_menu};
-use boomslang::images::Thumb;
+use boomslang::images::{Pictures, Thumb};
 use boomslang::mentions::DraftMention;
 use boomslang::teams::TeamsClient;
 use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
@@ -150,7 +150,7 @@ enum AppEvent {
     /// sent. The words go back into the compose box.
     NewChatFailed(String, String),
     /// A picture finished downloading.
-    Image(String, Thumb),
+    Image(String, Thumb, Option<String>),
     /// A picture could not be fetched.
     ImageFailed(String),
     Failed(String),
@@ -460,6 +460,7 @@ fn configure(app: &mut App, config: &Config) {
     app.density = Density::parse(&ui.density);
     app.depth = ColorDepth::detect(&ui.color);
     app.notify = ui.notify;
+    app.picture_mode = picture_mode(ui);
     // https://no-color.org: an explicit request for no colour wins.
     app.theme = if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         MONO
@@ -652,6 +653,14 @@ async fn event_loop(
     save_cache(&mut app, ctx.cache_path.as_deref());
     restore_terminal(&mut terminal)?;
     result
+}
+
+/// How pictures are drawn.
+///
+/// The blocks are what the terminal can show; the link is for the
+/// picture itself, which is worth seeing properly.
+fn picture_mode(ui: &boomslang::config::UiConfig) -> Pictures {
+    Pictures::parse(&ui.pictures)
 }
 
 /// Put the unread count in the terminal's title, when it changed.
@@ -1871,10 +1880,10 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.remove_chat(&chat_id);
             app.toast(ToastKind::Success, format!("Left {label}"), "");
         }
-        AppEvent::Image(url, thumb) => {
+        AppEvent::Image(url, thumb, link) => {
             app.image_loading.remove(&url);
             app.image_failed.remove(&url);
-            app.images.put(&url, thumb);
+            app.images.put(&url, thumb, link);
         }
         AppEvent::ImageFailed(url) => {
             app.image_loading.remove(&url);
@@ -1918,6 +1927,8 @@ fn request_images(app: &mut App, ctx: &Ctx) {
         .flat_map(boomslang::api::chats::ChatMessage::images)
         .collect();
     app.image_scan = Some((chat_id, count));
+    let mode = app.picture_mode;
+    let dir = boomslang::images::picture_dir();
     for url in urls {
         if app.images.get(&url).is_some()
             || app.image_loading.contains(&url)
@@ -1928,13 +1939,27 @@ fn request_images(app: &mut App, ctx: &Ctx) {
         app.image_loading.insert(url.clone());
         let tx = ctx.tx.clone();
         let client = client.clone();
+        let dir = dir.clone();
         tokio::spawn(async move {
-            let event = match client
-                .image_bytes(&url)
-                .await
-                .and_then(|bytes| boomslang::images::decode(&bytes))
-            {
-                Ok(thumb) => AppEvent::Image(url, thumb),
+            let event = match client.image_bytes(&url).await {
+                Ok(bytes) => match boomslang::images::decode(&bytes) {
+                    Ok(thumb) => {
+                        // The picture is kept on disk, so that a link
+                        // to it can be offered.
+                        let link = match (mode, dir.as_ref()) {
+                            (Pictures::Both | Pictures::Link, Some(dir)) => {
+                                boomslang::images::save_picture(
+                                    dir,
+                                    &boomslang::images::file_name(&url, &bytes),
+                                    &bytes,
+                                )
+                            }
+                            _ => None,
+                        };
+                        AppEvent::Image(url, thumb, link)
+                    }
+                    Err(_) => AppEvent::ImageFailed(url),
+                },
                 Err(_) => AppEvent::ImageFailed(url),
             };
             let _ = tx.send(event);
