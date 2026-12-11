@@ -24,3 +24,5 @@ reference/
 # visits, and an AppleDouble file beside anything it copies.
 .DS_Store
 ._*
+
+assets/boomslang_raw.jpeg
