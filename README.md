@@ -68,6 +68,11 @@ and call signalling — in the terminal.
   An `@` at the start of a word opens a picker of the people in the chat:
   type a name or an email handle (`sbak` finds "Steven Baker"), `⏎` picks
   them, and the name goes out as a real mention, so Teams notifies them.
+- **New chats.** `c` (or `/new`) starts a chat that does not exist
+  yet: a row above the compose box says who it is for, the picker
+  narrows the people down as you type, and what you write opens the
+  conversation. The people on offer are the ones you already talk to —
+  the chats name them — and `@` changes who it is for.
 - **Pins.** `p` (or `/pin`) pins the selected chat to the top of the list,
   and again unpins it. Pins are kept in `pins.json` beside the config.
 - **Hide and leave.** `x` (or `/hide`) hides the selected chat; it comes

@@ -18,6 +18,7 @@ pub fn command_menu(theme: &Palette) -> Result<SlashMenu> {
         ("/refresh", "Reload chats, messages and presence"),
         ("/unread", "Jump to the next chat with unread messages"),
         ("/search", "Search the chat list"),
+        ("/new", "Start a new chat with someone"),
         ("/pin", "Pin the selected chat to the top, or unpin it"),
         ("/hide", "Hide the selected chat, or show it again"),
         ("/leave", "Leave the selected group chat"),

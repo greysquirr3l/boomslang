@@ -181,7 +181,8 @@ fn finish(frame: &mut Frame, app: &mut App, elapsed: std::time::Duration, area: 
 fn compose_height(app: &App, width: u16) -> u16 {
     let inner = usize::from(width.saturating_sub(4)).max(1);
     let (rows, _) = app.compose.layout(inner);
-    u16::try_from(rows.len().clamp(1, 6)).unwrap_or(1) + 2
+    // A new chat has a row of its own saying who it is for.
+    u16::try_from(rows.len().clamp(1, 6)).unwrap_or(1) + 2 + u16::from(app.is_new_chat())
 }
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
@@ -455,6 +456,9 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
 
 /// What the compose box will do with what is written in it.
 fn compose_title(app: &App) -> String {
+    if app.is_new_chat() {
+        return " ✎ New chat ".to_string();
+    }
     let Some(chat) = app.selected_chat() else {
         return " ✎ Message ".to_string();
     };
@@ -483,12 +487,13 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     let title = compose_title(app);
     let mut block = pane(&theme, &title, focused, t, app.motion);
     if focused {
+        let hint = if app.is_new_chat() {
+            " ⏎ send · ⌥⏎ newline · @ change who · Esc back "
+        } else {
+            " ⏎ send · ⌥⏎ newline · @mention · :emoji: · Esc back "
+        };
         block = block.title_bottom(
-            Line::from(Span::styled(
-                " ⏎ send · ⌥⏎ newline · @mention · :emoji: · Esc back ",
-                Style::default().fg(theme.faint),
-            ))
-            .right_aligned(),
+            Line::from(Span::styled(hint, Style::default().fg(theme.faint))).right_aligned(),
         );
     }
     let count = app.compose.text().chars().count();
@@ -505,16 +510,46 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     app.compose_area = area;
     frame.render_widget(block, area);
 
+    // A new chat says who it is for, on a row of its own.
+    let (to_line, editor) = if app.is_new_chat() {
+        let line = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: 1,
+        };
+        let rest = Rect {
+            x: inner.x,
+            y: inner.y + 1,
+            width: inner.width,
+            height: inner.height.saturating_sub(1),
+        };
+        (Some(line), rest)
+    } else {
+        (None, inner)
+    };
+    if let Some(line) = to_line {
+        frame.render_widget(Paragraph::new(to_row(app, line.width)), line);
+    }
+    let inner = editor;
+
     let width = usize::from(inner.width).max(1);
     let (rows, (cursor_row, cursor_col)) = app.compose.layout(width);
     let visible = usize::from(inner.height).max(1);
     let skip = (cursor_row + 1).saturating_sub(visible);
 
     if app.compose.text().is_empty() {
-        let hint = match (&target, focused) {
-            (Some(name), true) => format!("Write to {name}…"),
-            (Some(_), false) => "Press i or Enter to write".to_string(),
-            (None, _) => "Pick a chat to start writing".to_string(),
+        let hint = if app.is_new_chat() {
+            app.recipient().map_or_else(
+                || "Choose who you are writing to…".to_string(),
+                |person| format!("Write to {}…", person.name),
+            )
+        } else {
+            match (&target, focused) {
+                (Some(name), true) => format!("Write to {name}…"),
+                (Some(_), false) => "Press i or Enter to write".to_string(),
+                (None, _) => "Pick a chat to start writing".to_string(),
+            }
         };
         frame.render_widget(
             Paragraph::new(Span::styled(
@@ -541,6 +576,31 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// The mention picker, drawn just above the compose box.
+/// The row that says who a new chat is for.
+fn to_row(app: &App, width: u16) -> Line<'static> {
+    let theme = app.theme;
+    let label = Span::styled("To: ", Style::default().fg(theme.faint));
+    match app.recipient() {
+        Some(person) => {
+            let name = truncate(&format!("@{}", person.name), usize::from(width).saturating_sub(4));
+            Line::from(vec![
+                label,
+                Span::styled(
+                    name,
+                    Style::default().fg(theme.accent).add_modifier(Modifier::BOLD),
+                ),
+            ])
+        }
+        None => Line::from(vec![
+            label,
+            Span::styled(
+                "pick someone…",
+                Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC),
+            ),
+        ]),
+    }
+}
+
 fn draw_mentions(frame: &mut Frame, app: &App, compose: Rect) {
     let Overlay::Mentions(picker) = &app.overlay else {
         return;
@@ -563,7 +623,11 @@ fn draw_mentions(frame: &mut Frame, app: &App, compose: Rect) {
         .border_style(Style::default().fg(theme.accent))
         .style(Style::default().bg(theme.panel))
         .title(Line::from(Span::styled(
-            format!(" Mention {} ", picker.query()),
+            format!(
+                " {} {} ",
+                if app.is_new_chat() { "To" } else { "Mention" },
+                picker.query()
+            ),
             Style::default().fg(theme.accent),
         )));
     let inner = block.inner(popup);
@@ -586,6 +650,25 @@ fn draw_mentions(frame: &mut Frame, app: &App, compose: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The keys that matter most while a message is being written.
+const fn compose_hints(app: &App) -> &'static [(&'static str, &'static str)] {
+    if app.is_new_chat() {
+        return &[
+            ("⏎", "send"),
+            ("⌥⏎", "newline"),
+            ("@", "change who"),
+            ("Esc", "back"),
+        ];
+    }
+    &[
+        ("⏎", "send"),
+        ("⌥⏎", "newline"),
+        ("^W", "word"),
+        ("^U", "clear"),
+        ("Esc", "back"),
+    ]
 }
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
@@ -612,7 +695,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         &[
             ("type", "find"),
             ("↑↓", "move"),
-            ("⏎", "mention"),
+            ("⏎", if app.is_new_chat() { "pick" } else { "mention" }),
             ("Esc", "cancel"),
         ]
     } else if in_channel && app.focus == Focus::Messages {
@@ -643,13 +726,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
                 ("z", "density"),
                 ("?", "help"),
             ],
-            Focus::Compose => &[
-                ("⏎", "send"),
-                ("⌥⏎", "newline"),
-                ("^W", "word"),
-                ("^U", "clear"),
-                ("Esc", "back"),
-            ],
+            Focus::Compose => compose_hints(app),
         }
     };
 
@@ -724,6 +801,7 @@ fn help_groups() -> Vec<ShortcutsGroup> {
                 ("↑↓  j k", "move"),
                 ("g G", "first / last"),
                 ("f", "search chats"),
+                ("c", "new chat"),
                 ("n", "next unread"),
                 ("p", "pin / unpin"),
                 ("x", "hide / show"),

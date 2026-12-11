@@ -13,7 +13,8 @@ use crate::error::{Error, Result};
 /// and reading the signed-in user.
 ///
 /// `Chat.ReadWrite` replaces `Chat.Read` rather than joining it: hiding a
-/// chat needs it, and it covers reading. Every scope here can be granted
+/// chat needs it, and it covers reading. `Chat.Create` is what starting
+/// a new chat takes. Every scope here can be granted
 /// by the user alone. Anything that needs an administrator's consent —
 /// `ChatMember.ReadWrite`, which leaving a chat takes, and
 /// `ChannelMessage.Read.All`, which reading a channel takes — stays out,
@@ -24,6 +25,7 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "profile",
     "User.Read",
     "Chat.ReadWrite",
+    "Chat.Create",
     "ChatMessage.Send",
     "Team.ReadBasic.All",
     "Channel.ReadBasic.All",

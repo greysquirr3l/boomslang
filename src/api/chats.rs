@@ -669,6 +669,37 @@ pub struct Profile {
     pub display_name: Option<String>,
 }
 
+/// A person a new chat is started with.
+#[derive(Debug, Clone, Serialize)]
+pub struct NewChatMember {
+    #[serde(rename = "@odata.type")]
+    pub kind: &'static str,
+    pub roles: Vec<&'static str>,
+    #[serde(rename = "user@odata.bind")]
+    pub bind: String,
+}
+
+impl NewChatMember {
+    /// A member who owns the chat.
+    fn owner(user_id: &str) -> Self {
+        Self {
+            kind: "#microsoft.graph.aadUserConversationMember",
+            roles: vec!["owner"],
+            bind: format!("https://graph.microsoft.com/v1.0/users('{user_id}')"),
+        }
+    }
+}
+
+/// The chat to make.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateChatBody {
+    /// Graph calls this `chatType`: `oneOnOne` or `group`.
+    pub chat_type: &'static str,
+    /// Everyone who will be in the chat, the person asking included.
+    pub members: Vec<NewChatMember>,
+}
+
 /// The body of a message to send.
 ///
 /// Graph reads a body without a content type as plain text, and the
@@ -828,6 +859,22 @@ impl<'a> Chats<'a> {
         self.graph
             .delete(&format!("/chats/{chat_id}/members/{membership_id}"))
             .await
+    }
+
+    /// `POST /chats` — start a chat with one person.
+    ///
+    /// A one-to-one chat is idempotent: when a chat with that person
+    /// already exists, Graph hands that one back rather than making a
+    /// second one. Needs `Chat.Create`.
+    pub async fn create_one_on_one(&self, my_id: &str, their_id: &str) -> Result<Chat> {
+        let body = CreateChatBody {
+            chat_type: "oneOnOne",
+            members: vec![
+                NewChatMember::owner(my_id),
+                NewChatMember::owner(their_id),
+            ],
+        };
+        self.graph.post("/chats", &body).await
     }
 
     /// `POST /chats/{chat-id}/messages` — send a message.
@@ -1038,6 +1085,50 @@ mod tests {
     fn numeric_entities_are_decoded() {
         let m = message("it&#39;s &#x2014; fine &amp; good &unknown;", "html");
         assert_eq!(m.text(), "it's \u{2014} fine & good &unknown;");
+    }
+
+    #[test]
+    fn a_new_chat_names_both_people(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let body = CreateChatBody {
+            chat_type: "oneOnOne",
+            members: vec![
+                NewChatMember::owner("me"),
+                NewChatMember::owner("them"),
+            ],
+        };
+        let json = serde_json::to_value(&body)?;
+        assert_eq!(
+            json.get("chatType").and_then(serde_json::Value::as_str),
+            Some("oneOnOne")
+        );
+        let members = json
+            .get("members")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("the members were not a list")?;
+        assert_eq!(members.len(), 2);
+        let first = members.first().ok_or("the first member was missing")?;
+        let second = members.get(1).ok_or("the second member was missing")?;
+        assert_eq!(
+            first
+                .get("user@odata.bind")
+                .and_then(serde_json::Value::as_str),
+            Some("https://graph.microsoft.com/v1.0/users('me')")
+        );
+        assert_eq!(
+            second
+                .get("user@odata.bind")
+                .and_then(serde_json::Value::as_str),
+            Some("https://graph.microsoft.com/v1.0/users('them')")
+        );
+        assert_eq!(
+            first
+                .get("roles")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        Ok(())
     }
 
     #[test]

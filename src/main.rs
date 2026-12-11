@@ -144,6 +144,11 @@ enum AppEvent {
     HideFailed(String, bool, String),
     /// The signed-in person is no longer in this chat.
     Left(String),
+    /// A chat was made, and the first message is in it.
+    ChatCreated(Box<Chat>, Box<ChatMessage>),
+    /// The chat could not be made, or its first message could not be
+    /// sent. The words go back into the compose box.
+    NewChatFailed(String, String),
     /// A picture finished downloading.
     Image(String, Thumb),
     /// A picture could not be fetched.
@@ -180,6 +185,8 @@ enum Action {
     AskLeave,
     /// Leave this chat; already confirmed.
     Leave(String),
+    /// Start a chat that does not exist yet.
+    NewChat,
     Quit,
 }
 
@@ -866,6 +873,12 @@ fn starts_a_word(text: &str, cursor: usize) -> bool {
 /// Only the people in the chat can be mentioned, and a channel's people
 /// are not loaded, so a channel has nobody to offer.
 fn open_mentions(app: &mut App) {
+    if app.is_new_chat() {
+        // A new chat has nobody in it yet, so the people on offer are
+        // the ones a chat can be started with.
+        open_contacts(app);
+        return;
+    }
     let Some(chat) = app.selected_chat().cloned() else {
         return;
     };
@@ -893,6 +906,40 @@ fn open_mentions(app: &mut App) {
     app.cue(Cue::Overlay);
 }
 
+/// Open the picker of the people a new chat can be started with.
+///
+/// These are the people the signed-in person already talks to: the
+/// chats already name them, and the directory would need a permission
+/// an administrator has to grant.
+fn open_contacts(app: &mut App) {
+    let people = app.contacts();
+    if people.is_empty() {
+        app.toast(
+            ToastKind::Info,
+            "Nobody to write to",
+            "there are no chats to take people from",
+        );
+        return;
+    }
+    app.overlay = Overlay::Mentions(MentionPicker::new(people));
+    app.cue(Cue::Overlay);
+}
+
+/// Start writing a chat that does not exist yet.
+fn start_new_chat(app: &mut App) {
+    if app.contacts().is_empty() {
+        app.toast(
+            ToastKind::Info,
+            "Nobody to write to",
+            "there are no chats to take people from",
+        );
+        return;
+    }
+    app.start_new_chat();
+    app.focus = Focus::Compose;
+    open_contacts(app);
+}
+
 /// Keys while the mention picker is open: type to narrow, Enter to
 /// pick, Esc to give up.
 fn handle_mention_key(app: &mut App, key: KeyEvent) -> Option<Action> {
@@ -903,7 +950,12 @@ fn handle_mention_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     match action {
         MentionAction::Picked(person) => {
             app.overlay = Overlay::None;
-            app.insert_mention(person.draft);
+            if app.is_new_chat() {
+                // The person picked is who the new chat is for.
+                app.set_recipient(&person);
+            } else {
+                app.insert_mention(person.draft);
+            }
             None
         }
         MentionAction::Cancelled => {
@@ -1014,6 +1066,7 @@ fn handle_pane_key(app: &mut App, key: KeyEvent) -> Option<Action> {
             None
         }
         KeyCode::Char('n') => Some(Action::NextUnread),
+        KeyCode::Char('c') => Some(Action::NewChat),
         KeyCode::Char('p') => Some(Action::TogglePin),
         KeyCode::Char('x') => Some(Action::ToggleHidden),
         KeyCode::Char('X') => Some(Action::AskLeave),
@@ -1120,9 +1173,22 @@ fn handle_compose_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         open_mentions(app);
         return None;
     }
+    // In a new chat, the backspace on an empty message changes who the
+    // chat is for.
+    if app.is_new_chat()
+        && key.code == KeyCode::Backspace
+        && app.compose.text().is_empty()
+    {
+        app.clear_recipient();
+        open_contacts(app);
+        return None;
+    }
     match app.compose.update(key) {
         EditorAction::Submit(text) => Some(Action::Send(text)),
         EditorAction::Cancel => {
+            if app.is_new_chat() {
+                app.cancel_new_chat();
+            }
             app.focus = Focus::Chats;
             None
         }
@@ -1208,6 +1274,7 @@ fn command_action(name: &str) -> Action {
         }
         other if other.starts_with("/call ") => Action::Call(arg("/call ")),
         other if other.starts_with("/open ") => Action::OpenChat(arg("/open ")),
+        "/new" => Action::NewChat,
         _ => Action::Refresh,
     }
 }
@@ -1223,6 +1290,7 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
         }
         Action::LoadOlder => request_older(app, ctx),
         Action::Send(text) => send(app, ctx, text),
+        Action::NewChat => start_new_chat(app),
         Action::OpenChat(chat_id) => {
             if let Some(index) = app.chats().iter().position(|c| c.id == chat_id) {
                 app.filter = None;
@@ -1288,6 +1356,10 @@ fn refresh(app: &mut App, ctx: &Ctx) {
 }
 
 fn send(app: &mut App, ctx: &Ctx, text: String) {
+    if app.is_new_chat() {
+        send_new_chat(app, ctx, text);
+        return;
+    }
     let Some(chat_id) = app.selected_chat_id() else {
         app.fail("select a chat first");
         return;
@@ -1316,6 +1388,49 @@ fn send(app: &mut App, ctx: &Ctx, text: String) {
             });
         }
     }
+}
+
+/// Send the first message of a chat that does not exist yet.
+///
+/// The chat is made first, then the message goes into it. When the chat
+/// cannot be made, the words are given back.
+fn send_new_chat(app: &mut App, ctx: &Ctx, text: String) {
+    let Some(recipient) = app.recipient().cloned() else {
+        app.fail("choose who you are writing to");
+        return;
+    };
+    let Some(my_id) = app.me.clone() else {
+        app.fail("nobody is signed in");
+        return;
+    };
+    let Some(client) = ctx.client.clone() else {
+        app.fail("the demo cannot start a chat");
+        return;
+    };
+    app.status = "starting the chat…".to_string();
+    let message = boomslang::mentions::compose(&text, &app.compose_mentions);
+    app.compose_mentions.clear();
+    let tx = ctx.tx.clone();
+    tokio::spawn(async move {
+        let chat = match client.create_chat(&my_id, &recipient.user_id).await {
+            Ok(chat) => chat,
+            Err(err) => {
+                let _ = tx.send(AppEvent::NewChatFailed(
+                    needs_scope(&err, "Chat.Create", false),
+                    text,
+                ));
+                return;
+            }
+        };
+        let sent = match client.send_message(&chat.id, &message).await {
+            Ok(sent) => sent,
+            Err(err) => {
+                let _ = tx.send(AppEvent::NewChatFailed(describe(&err), text));
+                return;
+            }
+        };
+        let _ = tx.send(AppEvent::ChatCreated(Box::new(chat), Box::new(sent)));
+    });
 }
 
 fn logout(app: &mut App, ctx: &Ctx) -> Result<()> {
@@ -1753,6 +1868,11 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.image_loading.remove(&url);
             app.image_failed.insert(url);
         }
+        AppEvent::ChatCreated(chat, message) => chat_created(app, &chat, *message),
+        AppEvent::NewChatFailed(reason, text) => {
+            app.compose.set(&text);
+            app.fail(reason);
+        }
         AppEvent::Failed(message) => {
             app.busy = false;
             app.fail(message);
@@ -1808,6 +1928,17 @@ fn request_images(app: &mut App, ctx: &Ctx) {
             let _ = tx.send(event);
         });
     }
+}
+
+/// A chat was made, and the first message is in it.
+fn chat_created(app: &mut App, chat: &Chat, message: ChatMessage) {
+    app.cancel_new_chat();
+    app.add_chat(chat);
+    let id = message.id.clone();
+    app.cache.push_sent(&chat.id, message);
+    app.freshen([id]);
+    app.focus = Focus::Messages;
+    app.status = "sent".to_string();
 }
 
 /// An error from a call that needs a permission the default sign-in does
@@ -2136,6 +2267,79 @@ mod tests {
                 .collect(),
         );
         app
+    }
+
+    #[test]
+    fn the_new_command_starts_a_chat() {
+        assert!(matches!(command_action("/new"), Action::NewChat));
+    }
+
+    #[test]
+    fn the_c_key_starts_a_chat() {
+        let mut app = app_with_chats();
+        let action = handle_key(&mut app, key(KeyCode::Char('c')));
+        assert!(matches!(&action, Some(Action::NewChat)), "{action:?}");
+    }
+
+    #[test]
+    fn picking_a_person_says_who_the_new_chat_is_for() {
+        let mut app = app_with_chats();
+        app.start_new_chat();
+        app.overlay = Overlay::Mentions(MentionPicker::new(vec![Candidate {
+            draft: DraftMention {
+                user_id: "u1".to_string(),
+                name: "Steven Baker".to_string(),
+            },
+            email: Some("sbaker@smartofficesinc.com".to_string()),
+        }]));
+
+        assert!(handle_key(&mut app, key(KeyCode::Enter)).is_none());
+        assert!(!app.overlay_is_open());
+        assert_eq!(
+            app.recipient().map(|r| r.name.clone()),
+            Some("Steven Baker".to_string())
+        );
+    }
+
+    #[test]
+    fn a_new_chat_lands_in_the_list_with_its_first_message() {
+        let mut app = app_with_chats();
+        app.start_new_chat();
+        let chat = Chat {
+            id: "new".into(),
+            topic: Some("Steven Baker".into()),
+            ..Chat::default()
+        };
+        let message = ChatMessage {
+            id: "m1".into(),
+            ..ChatMessage::default()
+        };
+        apply_event(
+            &mut app,
+            AppEvent::ChatCreated(Box::new(chat), Box::new(message)),
+        );
+
+        // The new chat is open, with what was written in it.
+        assert!(!app.is_new_chat());
+        assert_eq!(app.selected_chat_id(), Some("new".to_string()));
+        let history = app.selected_history();
+        assert!(
+            history.is_some_and(|h| h.messages.iter().any(|m| m.id == "m1")),
+            "the new chat had no history"
+        );
+    }
+
+    #[test]
+    fn a_chat_that_cannot_be_made_gives_the_words_back() {
+        let mut app = app_with_chats();
+        app.start_new_chat();
+        apply_event(
+            &mut app,
+            AppEvent::NewChatFailed("not allowed".into(), "hello there".into()),
+        );
+
+        assert_eq!(app.compose.text(), "hello there");
+        assert!(app.is_new_chat());
     }
 
     #[test]

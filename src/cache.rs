@@ -175,6 +175,12 @@ impl MessageCache {
         self.dirty |= changed;
     }
 
+    /// Add a chat that was just made, at the top of the list.
+    pub fn add_chat(&mut self, chat: Chat) {
+        self.chats.insert(0, chat);
+        self.dirty = true;
+    }
+
     /// Mark a chat hidden or shown. Returns whether the chat was held.
     pub fn set_hidden(&mut self, chat_id: &str, hidden: bool) -> bool {
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) else {

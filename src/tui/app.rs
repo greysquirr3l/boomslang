@@ -14,7 +14,7 @@ use crate::cache::{History, MessageCache};
 use crate::images;
 use crate::mentions::DraftMention;
 use crate::tui::fuzzy;
-use crate::tui::mentions::MentionPicker;
+use crate::tui::mentions::{Candidate, MentionPicker};
 use crate::tui::sidebar::SidebarHit;
 
 /// Extra score for a search word found in a chat's own name rather than
@@ -59,6 +59,28 @@ pub enum Overlay {
 pub enum Confirmed {
     /// Leave the chat with this id.
     Leave(String),
+}
+
+/// Who a message being written is for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Addressee {
+    /// The chat that is open.
+    #[default]
+    Open,
+    /// A chat that has to be made first, for this person.
+    New {
+        /// Who it is for, once one has been picked.
+        to: Option<Recipient>,
+    },
+}
+
+/// The person a new chat is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipient {
+    /// Their user id, which is what Graph needs.
+    pub user_id: String,
+    /// Their name, as the app shows it.
+    pub name: String,
 }
 
 /// A yes-or-no question. Only `y` says yes; anything that might be typed
@@ -119,6 +141,8 @@ pub struct App {
     pub compose: TextEditor,
     /// The people the compose box mentions, waiting to be sent.
     pub compose_mentions: Vec<DraftMention>,
+    /// Who the message being written is for.
+    pub addressee: Addressee,
     pub focus: Focus,
     pub status: String,
     pub error: Option<String>,
@@ -230,6 +254,7 @@ impl App {
             selected: 0,
             compose: TextEditor::default(),
             compose_mentions: Vec::new(),
+            addressee: Addressee::default(),
             focus: Focus::Chats,
             status: "starting".to_string(),
             error: None,
@@ -360,6 +385,85 @@ impl App {
     pub fn insert_mention(&mut self, person: DraftMention) {
         self.compose.insert_str(&person.text());
         self.compose_mentions.push(person);
+    }
+
+    /// Whether a message is being written for a chat that does not
+    /// exist yet.
+    pub const fn is_new_chat(&self) -> bool {
+        matches!(self.addressee, Addressee::New { .. })
+    }
+
+    /// The person a new chat is for, once one has been picked.
+    pub const fn recipient(&self) -> Option<&Recipient> {
+        match &self.addressee {
+            Addressee::Open => None,
+            Addressee::New { to } => to.as_ref(),
+        }
+    }
+
+    /// Start writing a chat that does not exist yet.
+    pub fn start_new_chat(&mut self) {
+        self.addressee = Addressee::New { to: None };
+    }
+
+    /// Say who the new chat is for.
+    pub fn set_recipient(&mut self, person: &Candidate) {
+        self.addressee = Addressee::New {
+            to: Some(Recipient {
+                user_id: person.draft.user_id.clone(),
+                name: person.draft.name.clone(),
+            }),
+        };
+    }
+
+    /// Stop writing a new chat; the open one takes over again.
+    pub fn cancel_new_chat(&mut self) {
+        self.addressee = Addressee::Open;
+    }
+
+    /// Forget who the new chat was for, so another can be picked.
+    pub fn clear_recipient(&mut self) {
+        self.addressee = Addressee::New { to: None };
+    }
+
+    /// Add a chat that was just made, and select it.
+    ///
+    /// It goes to the top of the list: it is the newest thing there.
+    pub fn add_chat(&mut self, chat: &Chat) {
+        let mut chat = chat.clone();
+        chat.last_updated = Some(Utc::now());
+        self.cache.add_chat(chat);
+        self.selected = 0;
+        self.on_selection_changed();
+    }
+
+    /// Everyone the signed-in person already talks to, newest chat
+    /// first.
+    ///
+    /// These are the people a new chat can be started with: the chats
+    /// already name them. The directory could say more, but that needs a
+    /// permission an administrator has to grant.
+    pub fn contacts(&self) -> Vec<Candidate> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut people = Vec::new();
+        for chat in self.chats() {
+            for member in &chat.members {
+                let Some(user_id) = member.user_id.clone() else {
+                    continue;
+                };
+                let Some(name) = member.display_name.clone() else {
+                    continue;
+                };
+                if self.me.as_deref() == Some(user_id.as_str()) || !seen.insert(user_id.clone()) {
+                    continue;
+                }
+                people.push(Candidate {
+                    draft: DraftMention { user_id, name },
+                    email: member.email.clone(),
+                });
+            }
+        }
+        people
     }
 
     /// Hide a chat or show it again, here; Graph is told separately. When
@@ -951,6 +1055,72 @@ mod tests {
             topic: Some(id.into()),
             ..Chat::default()
         }
+    }
+
+    fn member(id: &str, name: &str, email: Option<&str>) -> ChatMember {
+        ChatMember {
+            id: None,
+            user_id: Some(id.into()),
+            display_name: Some(name.into()),
+            email: email.map(str::to_string),
+            tenant_id: None,
+        }
+    }
+
+    #[test]
+    fn the_contacts_are_the_people_the_chats_name() {
+        let mut app = App {
+            me: Some("me".to_string()),
+            ..App::default()
+        };
+        let mut first = chat("a");
+        first.members = vec![
+            member("me", "Nick Campbell", None),
+            member("u1", "Steven Baker", Some("sbaker@smartofficesinc.com")),
+        ];
+        let mut second = chat("b");
+        second.members = vec![
+            member("u1", "Steven Baker", Some("sbaker@smartofficesinc.com")),
+            member("u2", "Bryel Smith", None),
+        ];
+        app.set_chats(vec![first, second]);
+
+        // Nobody twice, and nobody who is me.
+        let names: Vec<String> = app.contacts().iter().map(|c| c.draft.name.clone()).collect();
+        assert_eq!(
+            names,
+            vec!["Steven Baker".to_string(), "Bryel Smith".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_new_chat_waits_for_someone_to_be_picked() {
+        let mut app = App::default();
+        assert!(!app.is_new_chat());
+
+        app.start_new_chat();
+        assert!(app.is_new_chat());
+        assert!(app.recipient().is_none());
+
+        app.set_recipient(&Candidate {
+            draft: DraftMention {
+                user_id: "u1".to_string(),
+                name: "Steven Baker".to_string(),
+            },
+            email: None,
+        });
+        assert_eq!(
+            app.recipient().map(|r| r.name.clone()),
+            Some("Steven Baker".to_string())
+        );
+
+        // The backspace on an empty message forgets who it was for.
+        app.clear_recipient();
+        assert!(app.recipient().is_none());
+        assert!(app.is_new_chat());
+
+        app.cancel_new_chat();
+        assert!(!app.is_new_chat());
     }
 
     #[test]

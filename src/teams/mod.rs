@@ -286,6 +286,18 @@ impl TeamsClient {
         self.graph.get_bytes(url).await
     }
 
+    /// Starts a chat with one person.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses.
+    pub async fn create_chat(&self, my_id: &str, their_id: &str) -> Result<Chat> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .create_one_on_one(my_id, their_id)
+            .await
+    }
+
     /// Sends a message to a chat.
     ///
     /// # Errors
