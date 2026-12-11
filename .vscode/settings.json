@@ -1,0 +1,147 @@
+{
+  // ---------------------------------------------------------------------------
+  // boomslang — a terminal UI Microsoft Teams client (Rust, ratatui/crossterm).
+  //
+  // Lint policy is NOT set here on purpose. The strict clippy configuration
+  // (pedantic/nursery/cargo, deny unwrap/expect/panic/indexing, -D warnings)
+  // lives in the user settings, and `rust-analyzer.check.extraArgs` in a
+  // workspace REPLACES the user value instead of merging with it. Setting it
+  // here would silently weaken the global policy for this project.
+  // ---------------------------------------------------------------------------
+
+  // --- Fonts ------------------------------------------------------------------
+  // Hack has no programming ligatures; leave them off so `!=`, `->`, `::`
+  // render as typed.
+  "editor.fontFamily": "'Hack Nerd Font Mono', 'Hack', monospace",
+  "editor.fontSize": 10,
+  "editor.lineHeight": 1.45,
+  "editor.fontLigatures": false,
+  "editor.fontWeight": "normal",
+  "debug.console.fontFamily": "'Hack Nerd Font Mono', monospace",
+  "debug.console.fontSize": 10,
+  "chat.editor.fontFamily": "'Hack Nerd Font Mono', monospace",
+  "chat.editor.fontSize": 10,
+  "scm.inputFontFamily": "'Hack Nerd Font Mono', monospace",
+  "scm.inputFontSize": 10,
+
+  // --- Integrated terminal: tuned for running the TUI itself -------------------
+  // Mono variant so every Nerd Font icon occupies exactly one cell; line height
+  // 1.0 and no letter spacing so ratatui's box-drawing borders join up.
+  "terminal.integrated.fontFamily": "'Hack Nerd Font Mono', 'Hack', monospace",
+  "terminal.integrated.fontSize": 10,
+  "terminal.integrated.lineHeight": 1.0,
+  "terminal.integrated.letterSpacing": 0,
+  // Draw box/block characters natively instead of from the font: pixel-perfect
+  // borders at small sizes.
+  "terminal.integrated.customGlyphs": true,
+  "terminal.integrated.gpuAcceleration": "on",
+  // 1 = show the exact colours the app emits. VS Code otherwise nudges
+  // low-contrast foregrounds, which misrepresents the TUI's theme.
+  "terminal.integrated.minimumContrastRatio": 1,
+  "terminal.integrated.drawBoldTextInBrightColors": false,
+  "terminal.integrated.scrollback": 10000,
+  "terminal.integrated.env.linux": {
+    "RUST_BACKTRACE": "1",
+    "CARGO_TERM_COLOR": "always"
+  },
+  // The same for macOS. The setting is chosen by the platform the editor
+  // is running on, so one file serves both machines.
+  "terminal.integrated.env.osx": {
+    "RUST_BACKTRACE": "1",
+    "CARGO_TERM_COLOR": "always"
+  },
+
+  // --- Editing ----------------------------------------------------------------
+  "editor.rulers": [100],
+  "editor.formatOnSave": true,
+  "editor.formatOnSaveMode": "file",
+  "editor.inlayHints.enabled": "onUnlessPressed",
+  "editor.semanticHighlighting.enabled": true,
+  "editor.bracketPairColorization.enabled": true,
+  "editor.guides.bracketPairs": "active",
+  "editor.renderWhitespace": "trailing",
+  "editor.stickyScroll.enabled": true,
+  "editor.minimap.enabled": false,
+  "files.eol": "\n",
+  "files.insertFinalNewline": true,
+  "files.trimFinalNewlines": true,
+  "files.trimTrailingWhitespace": true,
+
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.formatOnSave": true,
+    "editor.tabSize": 4,
+    "editor.insertSpaces": true
+  },
+  "[toml]": {
+    "editor.defaultFormatter": "tamasfe.even-better-toml",
+    "editor.formatOnSave": true
+  },
+  "[markdown]": {
+    // Trailing double-space is a hard line break in Markdown.
+    "files.trimTrailingWhitespace": false
+  },
+
+  // --- rust-analyzer ----------------------------------------------------------
+  // DO NOT set "rust-analyzer.check.extraArgs" (or check.command /
+  // check.overrideCommand) in this file. The strict clippy lint set lives in
+  // the user settings.json, and a workspace value REPLACES it rather than
+  // merging, which would silently drop every global lint for this project.
+  // Change lints in the user settings, or with [lints] in Cargo.toml.
+  //
+  // Analyse with every feature on, matching the --all-features in the global
+  // clippy args, so no cfg'd-out code goes unchecked.
+  "rust-analyzer.cargo.features": "all",
+  // Give rust-analyzer its own target dir (target/rust-analyzer) so background
+  // checks never hold the Cargo lock while you `cargo run` the TUI.
+  "rust-analyzer.cargo.targetDir": true,
+  "rust-analyzer.check.allTargets": true,
+  "rust-analyzer.diagnostics.styleLints.enable": true,
+
+  "rust-analyzer.imports.granularity.group": "module",
+  "rust-analyzer.imports.granularity.enforce": true,
+  "rust-analyzer.imports.prefix": "crate",
+  "rust-analyzer.completion.fullFunctionSignatures.enable": true,
+  "rust-analyzer.completion.callable.snippets": "fill_arguments",
+
+  "rust-analyzer.inlayHints.typeHints.enable": true,
+  "rust-analyzer.inlayHints.parameterHints.enable": true,
+  "rust-analyzer.inlayHints.chainingHints.enable": true,
+  "rust-analyzer.inlayHints.closureReturnTypeHints.enable": "with_block",
+  "rust-analyzer.inlayHints.lifetimeElisionHints.enable": "skip_trivial",
+  "rust-analyzer.inlayHints.maxLength": 30,
+
+  "rust-analyzer.lens.enable": true,
+  "rust-analyzer.lens.run.enable": true,
+  "rust-analyzer.lens.debug.enable": true,
+  "rust-analyzer.lens.implementations.enable": true,
+  "rust-analyzer.lens.references.adt.enable": true,
+  "rust-analyzer.lens.references.trait.enable": true,
+  "rust-analyzer.hover.actions.references.enable": true,
+  "rust-analyzer.testExplorer": true,
+  "rust-analyzer.runnables.extraEnv": {
+    "RUST_BACKTRACE": "1"
+  },
+
+  // --- Files, search, watching -------------------------------------------------
+  "files.exclude": {
+    "**/target": true
+  },
+  "files.watcherExclude": {
+    "**/target/**": true
+  },
+  "search.exclude": {
+    "**/target": true,
+    "Cargo.lock": true
+  },
+  "files.associations": {
+    "rust-toolchain": "toml",
+    "*.rs.pending-snap": "rust"
+  },
+
+  // --- TOML (even-better-toml) ----------------------------------------------
+  // Keep Cargo.toml in the order it was written; reordering produces noisy diffs.
+  "evenBetterToml.formatter.reorderKeys": false,
+  "evenBetterToml.formatter.alignEntries": false,
+  "evenBetterToml.formatter.arrayAutoExpand": true
+}

@@ -2,19 +2,25 @@
 *.swp
 .env
 
-# Per-machine editor settings
-.vscode/settings.json
+# The editor settings are shared: they hold no machine-specific paths, so
+# every machine that opens the project gets the same rust-analyzer,
+# formatter and terminal setup. The dated backups are not: they are
+# snapshots of an older file, and a machine keeps its own.
 .vscode/*.bak*
 
-// The local configuration and the session it names are owner-only and
-// machine-specific. A copy of this tree must not carry either.
+# The local configuration and the session it names are owner-only and
+# machine-specific. A copy of this tree must not carry either.
 config.toml
 session.json
 
-// A superseded copy of the provenance manifest. The manifest is recorded
-// afresh rather than edited, so an older copy is stale by definition.
+# A superseded copy of the provenance manifest. The manifest is recorded
+# afresh rather than edited, so an older copy is stale by definition.
 reference/PROVENANCE.json.bak
 
 reference/
-.vscode/
 .coraline/
+
+# macOS keeps its metadata in the tree: a .DS_Store in every folder it
+# visits, and an AppleDouble file beside anything it copies.
+.DS_Store
+._*

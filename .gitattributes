@@ -1,0 +1,8 @@
+# Every file in this repository is text, and every one of them wants LF
+# endings. The hooks are shell scripts, and a checkout that rewrote them
+# with CRLF endings would give them a shebang the kernel cannot read: the
+# hook fails with "bad interpreter" before it runs a line.
+* text=auto eol=lf
+
+.githooks/* text eol=lf
+*.sh text eol=lf
