@@ -42,6 +42,7 @@ use boomslang::mentions::DraftMention;
 use boomslang::teams::TeamsClient;
 use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
 use boomslang::tui::mentions::{Candidate, MentionAction, MentionPicker};
+use boomslang::tui::sidebar::SidebarHit;
 use boomslang::tui::theme;
 use cornichon::{ColorDepth, Density, EditorAction, MONO, Motion, ToastKind};
 
@@ -426,6 +427,9 @@ struct Ctx {
     /// Where pins are kept; `None` in the demo, where they last the
     /// session only.
     pins_path: Option<PathBuf>,
+    /// Where the folded sidebar sections are kept; `None` in the demo,
+    /// where they last the session only.
+    sections_path: Option<PathBuf>,
 }
 
 impl Ctx {
@@ -476,6 +480,10 @@ async fn run_tui(config: Config) -> Result<()> {
     if let Some(path) = &pins_path {
         app.pinned = boomslang::pins::load(path);
     }
+    let sections_path = boomslang::sections::path(&config);
+    if let Some(path) = &sections_path {
+        app.collapsed = boomslang::sections::load(path);
+    }
     let client = Arc::new(signed_in_client(config.clone()).await?);
 
     let (tx, rx) = mpsc::unbounded_channel::<AppEvent>();
@@ -492,6 +500,7 @@ async fn run_tui(config: Config) -> Result<()> {
         tx,
         cache_path,
         pins_path,
+        sections_path,
     };
     spawn_me(client.clone(), ctx.tx.clone());
     ctx.refresh();
@@ -518,6 +527,7 @@ async fn run_demo(config: &Config) -> Result<()> {
         tx,
         cache_path: None,
         pins_path: None,
+        sections_path: None,
     };
     event_loop(app, &ctx, rx, DEMO_CHATTER).await
 }
@@ -591,10 +601,12 @@ async fn event_loop(
                     app.fail(err.to_string());
                 }
                 save_pins(&mut app, ctx.pins_path.as_deref());
+                save_sections(&mut app, ctx.sections_path.as_deref());
             }
             Some(event) = rx.recv() => {
                 apply_event(&mut app, event);
                 save_pins(&mut app, ctx.pins_path.as_deref());
+                save_sections(&mut app, ctx.sections_path.as_deref());
             }
             () = wait_until(settle) => {
                 app.pending_load = None;
@@ -696,6 +708,18 @@ fn save_pins(app: &mut App, path: Option<&Path>) {
         && let Err(err) = boomslang::pins::save(path, &app.pinned)
     {
         app.fail(format!("could not save pins: {err}"));
+    }
+}
+
+/// Write the folded sections when they changed since the last write.
+fn save_sections(app: &mut App, path: Option<&Path>) {
+    if !std::mem::take(&mut app.sections_changed) {
+        return;
+    }
+    if let Some(path) = path
+        && let Err(err) = boomslang::sections::save(path, &app.collapsed)
+    {
+        app.fail(format!("could not save the folded sections: {err}"));
     }
 }
 
@@ -1122,8 +1146,16 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
         }
         MouseEventKind::Down(MouseButton::Left) if over_chats => {
             app.focus = Focus::Chats;
-            boomslang::tui::sidebar::hit(app, mouse.row)
-                .and_then(|index| app.select(index).then_some(Action::SelectionMoved))
+            match boomslang::tui::sidebar::hit(app, mouse.row) {
+                Some(SidebarHit::Chat(index)) => {
+                    app.select(index).then_some(Action::SelectionMoved)
+                }
+                Some(SidebarHit::Section(name)) => {
+                    toggle_section(app, &name);
+                    None
+                }
+                None => None,
+            }
         }
         MouseEventKind::Down(MouseButton::Left) if app.messages_area.contains(at) => {
             app.focus = Focus::Messages;
@@ -1134,6 +1166,17 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
             None
         }
         _ => None,
+    }
+}
+
+/// Fold a sidebar section away, or open it again.
+///
+/// The chat that was open may have just been folded away with it, so
+/// the selection moves to one that is still shown.
+fn toggle_section(app: &mut App, name: &str) {
+    let folded = app.toggle_collapse(name);
+    if folded && !app.visible_chats().contains(&app.selected) {
+        app.select_first();
     }
 }
 
@@ -1985,7 +2028,13 @@ mod tests {
         let mut app = in_general();
         app.me = Some(boomslang::tui::demo::ME.into());
         let (tx, _rx) = mpsc::unbounded_channel();
-        let ctx = Ctx { client: None, tx, cache_path: None, pins_path: None };
+        let ctx = Ctx {
+            client: None,
+            tx,
+            cache_path: None,
+            pins_path: None,
+            sections_path: None,
+        };
         assert!(dispatch(Action::ToggleHidden, &ctx, &mut app).is_ok());
         assert!(app.chats().iter().any(|c| c.id == "ch-general" && !c.is_hidden()));
         assert!(dispatch(Action::AskLeave, &ctx, &mut app).is_ok());
@@ -2257,6 +2306,24 @@ mod tests {
             ..Chat::default()
         };
         assert_eq!(hide_tenant(&app, &meeting, "someone-else"), Some("t2"));
+    }
+
+    #[test]
+    fn folding_a_section_moves_the_selection_off_it() {
+        let mut app = app_with_chats();
+        app.pinned = vec!["beta".to_string()];
+        app.select(1);
+        assert_eq!(
+            app.chats().get(1).map(|c| app.section(c)),
+            Some("Pinned".to_string())
+        );
+
+        // Folding "Pinned" takes the open chat with it, so the
+        // selection moves to one that is still shown.
+        toggle_section(&mut app, "Pinned");
+        assert!(app.is_collapsed("Pinned"));
+        assert_ne!(app.selected, 1);
+        assert!(app.visible_chats().contains(&app.selected));
     }
 
     #[test]

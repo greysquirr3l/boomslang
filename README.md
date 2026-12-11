@@ -86,7 +86,9 @@ and call signalling — in the terminal.
   permission that takes an administrator's consent — see
   [Optional permissions](#optional-permissions).
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
-  focus panes. Narrow terminals show one pane at a time.
+  focus panes. Clicking a section heading folds that section away, and
+  clicking it again opens it — the arrow beside the name says which way
+  it is. Narrow terminals show one pane at a time.
 
 The screenshots are rendered by `cargo run --example screenshots`, from the
 same demo workspace, so they always match the code.

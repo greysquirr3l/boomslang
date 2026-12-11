@@ -14,6 +14,7 @@ use crate::cache::{History, MessageCache};
 use crate::mentions::DraftMention;
 use crate::tui::fuzzy;
 use crate::tui::mentions::MentionPicker;
+use crate::tui::sidebar::SidebarHit;
 
 /// Extra score for a search word found in a chat's own name rather than
 /// only among its members.
@@ -167,11 +168,15 @@ pub struct App {
     pub pinned: Vec<String>,
     /// Whether the pins changed since they were last written.
     pub pins_changed: bool,
+    /// The sidebar sections that are folded away, by name.
+    pub collapsed: Vec<String>,
+    /// Whether the folded sections changed since they were last written.
+    pub sections_changed: bool,
     /// The first chat row on screen.
     pub sidebar_offset: usize,
-    /// Where each chat card was drawn at the last frame, for clicks: the
-    /// first row, how many rows, and the chat's position.
-    pub sidebar_hits: Vec<(u16, u16, usize)>,
+    /// Where each row of the list was drawn at the last frame, for
+    /// clicks: the first row, how many rows, and what is there.
+    pub sidebar_hits: Vec<(u16, u16, SidebarHit)>,
     /// In a channel, the thread picked with `[` and `]`, by its root post.
     /// What is written then replies in it; with none picked, it starts a
     /// new thread.
@@ -246,6 +251,8 @@ impl App {
             filter_editing: false,
             pinned: Vec::new(),
             pins_changed: false,
+            collapsed: Vec::new(),
+            sections_changed: false,
             sidebar_offset: 0,
             sidebar_hits: Vec::new(),
             selected_thread: None,
@@ -513,7 +520,13 @@ impl App {
     /// searching, chats then channels, each best match first, and a pin
     /// only breaks ties. Hidden chats are left out, except from a search,
     /// so they can be found again.
-    pub fn visible_chats(&self) -> Vec<usize> {
+    /// The chats the list could show: not hidden, and matching the
+    /// search.
+    ///
+    /// The folded sections are in here as well, so that their headings
+    /// stay on screen; [`visible_chats`](Self::visible_chats) is what the
+    /// list actually shows.
+    pub fn matching_chats(&self) -> Vec<usize> {
         let searching = self.filter_words().is_some();
         let mut scored: Vec<(usize, i32, bool, bool)> = self
             .chats()
@@ -533,6 +546,43 @@ impl App {
             scored.sort_by_key(|&(_, _, pinned, channel)| (!pinned, channel));
         }
         scored.into_iter().map(|(i, _, _, _)| i).collect()
+    }
+
+    /// The chats the list shows: the matching ones, less the sections
+    /// that are folded away.
+    pub fn visible_chats(&self) -> Vec<usize> {
+        let matching = self.matching_chats();
+        if self.collapsed.is_empty() {
+            return matching;
+        }
+        matching
+            .into_iter()
+            .filter(|&i| {
+                self.chats()
+                    .get(i)
+                    .is_some_and(|c| !self.is_collapsed(&self.section(c)))
+            })
+            .collect()
+    }
+
+    /// Whether a sidebar section is folded away.
+    pub fn is_collapsed(&self, section: &str) -> bool {
+        self.collapsed.iter().any(|name| name == section)
+    }
+
+    /// Fold a sidebar section away, or open it again. Returns whether it
+    /// is folded now.
+    pub fn toggle_collapse(&mut self, section: &str) -> bool {
+        let folded = !self.is_collapsed(section);
+        if folded {
+            if !self.collapsed.iter().any(|name| name == section) {
+                self.collapsed.push(section.to_string());
+            }
+        } else {
+            self.collapsed.retain(|name| name != section);
+        }
+        self.sections_changed = true;
+        folded
     }
 
     /// The heading of the sidebar section a chat sits in.
@@ -887,6 +937,25 @@ mod tests {
             topic: Some(id.into()),
             ..Chat::default()
         }
+    }
+
+    #[test]
+    fn a_folded_section_leaves_the_list_but_stays_in_it() {
+        let mut app = App::default();
+        app.set_chats(vec![chat("a"), chat("b")]);
+        assert_eq!(app.visible_chats().len(), 2);
+
+        // Folding a section takes its chats off the list.
+        assert!(app.toggle_collapse("Chats"));
+        assert!(app.is_collapsed("Chats"));
+        assert_eq!(app.visible_chats().len(), 0);
+        // The chats are still there, so the heading stays on screen.
+        assert_eq!(app.matching_chats().len(), 2);
+
+        // And again to open it.
+        assert!(!app.toggle_collapse("Chats"));
+        assert!(!app.is_collapsed("Chats"));
+        assert_eq!(app.visible_chats().len(), 2);
     }
 
     fn at(hour: u32) -> DateTime<Utc> {

@@ -625,6 +625,7 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         match app.focus {
             Focus::Chats => &[
                 ("↑↓", "move"),
+                ("click", "fold"),
                 ("⏎", "write"),
                 ("f", "search"),
                 ("n", "next unread"),
@@ -726,6 +727,7 @@ fn help_groups() -> Vec<ShortcutsGroup> {
                 ("x", "hide / show"),
                 ("X", "leave the chat"),
                 ("⏎  i", "write a message"),
+                ("click", "fold or open a section"),
             ],
         ),
         group(

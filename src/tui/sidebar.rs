@@ -100,7 +100,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
     let focused = app.focus == Focus::Chats;
     let t = app.t();
-    let visible = app.visible_chats();
+    let matching = app.matching_chats();
     let unread = app.unread_chats();
 
     let mut block = pane(&theme, " Chats ", focused, t, app.motion);
@@ -123,7 +123,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let width = usize::from(inner.width);
 
     frame.render_widget(
-        Paragraph::new(search_line(app, width, visible.is_empty())),
+        Paragraph::new(search_line(app, width, matching.is_empty())),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
 
@@ -132,7 +132,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         Density::Cozy => 2,
         Density::Compact => 1,
     };
-    let rows = layout(app, &visible);
+    let rows = layout(app, &matching);
     let height_of = |row: &Row| match row {
         Row::Heading(_) => 1,
         Row::Card(_) => card_height,
@@ -149,11 +149,14 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             break;
         }
         match row {
-            Row::Heading(name) => lines.push(heading(app, name, width)),
+            Row::Heading(name) => {
+                lines.push(heading(app, name, width));
+                hits.push((y, height, SidebarHit::Section(name.clone())));
+            }
             Row::Card(index) => {
                 if let Some(chat) = app.chats().get(*index) {
                     lines.extend(card(app, chat, *index == app.selected, width, now));
-                    hits.push((y, height, *index));
+                    hits.push((y, height, SidebarHit::Chat(*index)));
                 }
             }
         }
@@ -191,6 +194,15 @@ enum Row {
     Card(usize),
 }
 
+/// What a click in the list lands on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarHit {
+    /// A chat, by its position in the chat list.
+    Chat(usize),
+    /// A section heading, by the name of the section.
+    Section(String),
+}
+
 /// The list's rows: the visible chats, with a heading wherever the
 /// section changes. A list of chats alone needs no headings.
 fn layout(app: &App, visible: &[usize]) -> Vec<Row> {
@@ -205,6 +217,10 @@ fn layout(app: &App, visible: &[usize]) -> Vec<Row> {
         if headed && current != Some(name.as_str()) {
             rows.push(Row::Heading(name.clone()));
             current = Some(name);
+        }
+        // A folded section keeps its heading and loses its cards.
+        if app.is_collapsed(name) {
+            continue;
         }
         rows.push(Row::Card(*index));
     }
@@ -237,12 +253,18 @@ fn scroll_to_selection(app: &App, rows: &[Row], height_of: &dyn Fn(&Row) -> u16,
 }
 
 /// A section heading: the name, then a rule.
+///
+/// The arrow says whether the section is open: click the heading to fold
+/// it away or open it again.
 fn heading(app: &App, name: &str, width: usize) -> Line<'static> {
     let theme = app.theme;
-    let name = truncate(&name.to_uppercase(), width.saturating_sub(4));
-    let rule = width.saturating_sub(name.width() + 3);
+    let arrow = if app.is_collapsed(name) { "▸" } else { "▾" };
+    let name = truncate(&name.to_uppercase(), width.saturating_sub(5));
+    let rule = width.saturating_sub(name.width() + 4);
     fill(
         vec![
+            Span::styled(" ", Style::default()),
+            Span::styled(arrow, Style::default().fg(theme.accent)),
             Span::styled(" ", Style::default()),
             Span::styled(name, Style::default().fg(theme.faint).add_modifier(Modifier::BOLD)),
             Span::styled(" ", Style::default()),
@@ -416,17 +438,62 @@ fn preview_line(app: &App, chat: &Chat, bar: Span<'static>, base: Style, count: 
     fill(spans, width, base)
 }
 
-/// The chat under a click in the list, if any.
-pub fn hit(app: &App, row: u16) -> Option<usize> {
+/// The chat or section under a click in the list, if any.
+pub fn hit(app: &App, row: u16) -> Option<SidebarHit> {
     app.sidebar_hits
         .iter()
         .find(|(top, height, _)| (*top..top + height).contains(&row))
-        .map(|(_, _, index)| *index)
+        .map(|(_, _, what)| what.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chat(id: &str) -> Chat {
+        Chat {
+            id: id.into(),
+            topic: Some(id.into()),
+            ..Chat::default()
+        }
+    }
+
+    #[test]
+    fn a_folded_section_keeps_its_heading_and_loses_its_chats() {
+        let mut app = App::default();
+        app.pinned = vec!["a".to_string()];
+        app.set_chats(vec![chat("a"), chat("b")]);
+        assert_eq!(
+            layout(&app, &app.matching_chats()),
+            vec![
+                Row::Heading("Pinned".to_string()),
+                Row::Card(0),
+                Row::Heading("Chats".to_string()),
+                Row::Card(1),
+            ]
+        );
+
+        app.toggle_collapse("Chats");
+        assert_eq!(
+            layout(&app, &app.matching_chats()),
+            vec![
+                Row::Heading("Pinned".to_string()),
+                Row::Card(0),
+                Row::Heading("Chats".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_click_on_a_heading_finds_the_section() {
+        let mut app = App::default();
+        app.sidebar_hits = vec![(3, 1, SidebarHit::Section("Chats".to_string()))];
+        assert_eq!(
+            hit(&app, 3),
+            Some(SidebarHit::Section("Chats".to_string()))
+        );
+        assert_eq!(hit(&app, 9), None);
+    }
 
     #[test]
     fn truncation_respects_width() {
