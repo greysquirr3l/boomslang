@@ -414,7 +414,7 @@ impl App {
     /// Whether a message is being written for a chat that does not
     /// exist yet.
     pub const fn is_new_chat(&self) -> bool {
-        matches!(self.addressee, Addressee::New { .. })
+        matches!(self.addressee, Addressee::New { to: _ })
     }
 
     /// The person a new chat is for, once one has been picked.

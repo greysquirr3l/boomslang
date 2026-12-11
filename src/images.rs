@@ -321,6 +321,16 @@ mod tests {
     #[test]
     fn a_picture_that_is_not_an_image_is_an_error() {
         let result = decode(b"not a picture at all");
-        assert!(matches!(&result, Err(Error::Api { .. })), "{result:?}");
+        assert!(
+            matches!(
+                &result,
+                Err(Error::Api {
+                    code: _,
+                    message: _,
+                    status: _
+                })
+            ),
+            "{result:?}"
+        );
     }
 }
