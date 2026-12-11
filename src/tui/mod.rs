@@ -12,6 +12,7 @@ pub mod demo;
 pub mod fuzzy;
 pub mod fx;
 pub mod messages;
+pub mod mentions;
 pub mod sidebar;
 pub mod theme;
 pub mod ui;

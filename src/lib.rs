@@ -17,6 +17,7 @@ pub mod auth;
 pub mod config;
 pub mod cornichon_menu;
 pub mod error;
+pub mod mentions;
 pub mod pins;
 pub mod teams;
 pub mod tui;

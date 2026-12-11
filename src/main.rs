@@ -28,7 +28,9 @@ use tokio::sync::mpsc;
 
 use boomslang::api::calls::Call;
 use boomslang::api::channels::ChannelRef;
-use boomslang::api::chats::{Chat, ChatMessage, MessagePage, Profile, UserIdentity};
+use boomslang::api::chats::{
+    Chat, ChatMessage, MessagePage, OutgoingMessage, Profile, UserIdentity,
+};
 use boomslang::api::presence::UserPresence;
 use boomslang::auth::authorization_code::open_in_browser;
 use boomslang::auth::source::AccessToken;
@@ -36,8 +38,10 @@ use boomslang::auth::SessionStore;
 use boomslang::cache::{MessageCache, Older};
 use boomslang::config::Config;
 use boomslang::cornichon_menu::{chat_picker, command_menu};
+use boomslang::mentions::DraftMention;
 use boomslang::teams::TeamsClient;
 use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
+use boomslang::tui::mentions::{Candidate, MentionAction, MentionPicker};
 use boomslang::tui::theme;
 use cornichon::{ColorDepth, Density, EditorAction, MONO, Motion, ToastKind};
 
@@ -295,7 +299,9 @@ async fn command_messages(config: Config, chat_id: &str) -> Result<()> {
 
 async fn command_send(config: Config, chat_id: &str, text: &str) -> Result<()> {
     let client = signed_in_client(config).await?;
-    let message = client.send_message(chat_id, text).await?;
+    let message = client
+        .send_message(chat_id, &boomslang::mentions::compose(text, &[]))
+        .await?;
     println!("Sent: {}", message.id);
     Ok(())
 }
@@ -816,6 +822,68 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     handle_pane_key(app, key)
 }
 
+/// Whether an `@` here begins a word, and so a mention.
+///
+/// A mention follows a space or starts the message; an address does not.
+fn starts_a_word(text: &str, cursor: usize) -> bool {
+    text.get(..cursor)
+        .and_then(|before| before.chars().next_back())
+        .is_none_or(char::is_whitespace)
+}
+
+/// Open the mention picker for the chat that is open.
+///
+/// Only the people in the chat can be mentioned, and a channel's people
+/// are not loaded, so a channel has nobody to offer.
+fn open_mentions(app: &mut App) {
+    let Some(chat) = app.selected_chat().cloned() else {
+        return;
+    };
+    let people: Vec<Candidate> = chat
+        .members
+        .iter()
+        .filter_map(|member| {
+            let user_id = member.user_id.clone()?;
+            let name = member.display_name.clone()?;
+            Some(Candidate {
+                draft: DraftMention { user_id, name },
+                email: member.email.clone(),
+            })
+        })
+        .collect();
+    if people.is_empty() {
+        app.toast(
+            ToastKind::Info,
+            "Nobody to mention",
+            "this chat has no people to name",
+        );
+        return;
+    }
+    app.overlay = Overlay::Mentions(MentionPicker::new(people));
+    app.cue(Cue::Overlay);
+}
+
+/// Keys while the mention picker is open: type to narrow, Enter to
+/// pick, Esc to give up.
+fn handle_mention_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    let action = match &mut app.overlay {
+        Overlay::Mentions(picker) => picker.update(key),
+        _ => return None,
+    };
+    match action {
+        MentionAction::Picked(person) => {
+            app.overlay = Overlay::None;
+            app.insert_mention(person.draft);
+            None
+        }
+        MentionAction::Cancelled => {
+            app.overlay = Overlay::None;
+            None
+        }
+        MentionAction::None => None,
+    }
+}
+
 /// Keys while a modal is open: the confirmation, or a menu.
 fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     if let Overlay::Confirm(confirm) = &app.overlay {
@@ -833,6 +901,9 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
             }
             _ => None,
         };
+    }
+    if matches!(app.overlay, Overlay::Mentions(_)) {
+        return handle_mention_key(app, key);
     }
     let palette = matches!(app.overlay, Overlay::Commands(_));
     let Some(cornichon::domain::MenuAction::Selected(item)) = app.handle_overlay_key(key) else {
@@ -1012,6 +1083,13 @@ fn handle_filter_key(app: &mut App, key: KeyEvent) -> Option<Action> {
 
 /// Keys while writing a message: the editor has them all; Esc leaves.
 fn handle_compose_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    // An `@` at the start of a word opens the mention picker, which then
+    // takes the keys until a name is picked or the picker is dismissed.
+    // An `@` inside a word belongs to an address and stays there.
+    if key.code == KeyCode::Char('@') && starts_a_word(app.compose.text(), app.compose.cursor()) {
+        open_mentions(app);
+        return None;
+    }
     match app.compose.update(key) {
         EditorAction::Submit(text) => Some(Action::Send(text)),
         EditorAction::Cancel => {
@@ -1169,11 +1247,15 @@ fn send(app: &mut App, ctx: &Ctx, text: String) {
     let channel = channel_of(app, &chat_id);
     // In a channel, a picked thread gets the reply; otherwise a new post.
     let reply_to = channel.as_ref().and_then(|_| app.selected_thread.clone());
+    // The people the compose box names become real mentions on the way
+    // out; a message that names nobody goes as plain text.
+    let message = boomslang::mentions::compose(&text, &app.compose_mentions);
+    app.compose_mentions.clear();
     match (&ctx.client, channel) {
         (Some(client), Some(channel)) => {
-            spawn_post(client.clone(), ctx.tx.clone(), id, channel, reply_to, text);
+            spawn_post(client.clone(), ctx.tx.clone(), id, channel, reply_to, message);
         }
-        (Some(client), None) => spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, text),
+        (Some(client), None) => spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, message),
         (None, _) => {
             // The demo "sends" after a believable pause.
             let tx = ctx.tx.clone();
@@ -1248,6 +1330,19 @@ fn toggle_pin(app: &mut App) {
     }
 }
 
+/// The tenant to name when hiding a chat for the signed-in person.
+///
+/// Graph wants the home tenant of the person the chat is hidden for,
+/// and refuses the request without one. The member list knows it
+/// exactly; a meeting chat does not always list its people, so the
+/// person's own tenant is learned from another chat they are in; and a
+/// chat that names a tenant of its own is the last word.
+fn hide_tenant<'a>(app: &'a App, chat: &'a Chat, me: &str) -> Option<&'a str> {
+    chat.member_tenant(me)
+        .or_else(|| app.my_tenant())
+        .or(chat.tenant_id.as_deref())
+}
+
 fn toggle_hidden(app: &mut App, ctx: &Ctx) {
     let Some(chat) = app.selected_chat().cloned() else {
         app.fail("select a chat first");
@@ -1260,6 +1355,19 @@ fn toggle_hidden(app: &mut App, ctx: &Ctx) {
     let Some(me) = app.me.clone() else {
         app.fail("still finding out who you are; try again in a moment");
         return;
+    };
+    // Graph refuses a hiding request that does not name the tenant,
+    // so the tenant is settled before the chat is hidden here: a request
+    // that cannot succeed must not make the list lie. A workspace with
+    // no client behind it never reaches Graph and needs no tenant.
+    let tenant = if ctx.client.is_some() {
+        let Some(tenant) = hide_tenant(app, &chat, &me) else {
+            app.fail("this chat does not say which tenant you are in, so it cannot be hidden");
+            return;
+        };
+        Some(tenant.to_string())
+    } else {
+        None
     };
     let hidden = !chat.is_hidden();
     let label = app.label(&chat);
@@ -1274,10 +1382,10 @@ fn toggle_hidden(app: &mut App, ctx: &Ctx) {
     } else {
         app.toast(ToastKind::Success, format!("{label} is back in the list"), "");
     }
-    if let Some(client) = &ctx.client {
+    if let (Some(client), Some(tenant)) = (&ctx.client, tenant) {
         let user = UserIdentity {
-            tenant_id: chat.member(&me).and_then(|m| m.tenant_id.clone()),
             id: me,
+            tenant_id: tenant,
         };
         spawn_hide(client.clone(), ctx.tx.clone(), chat.id, user, hidden);
     }
@@ -1706,10 +1814,10 @@ fn spawn_post(
     outgoing: u64,
     channel: ChannelRef,
     reply_to: Option<String>,
-    text: String,
+    message: OutgoingMessage,
 ) {
     tokio::spawn(async move {
-        let event = match client.post_to_channel(&channel, reply_to.as_deref(), &text).await {
+        let event = match client.post_to_channel(&channel, reply_to.as_deref(), &message).await {
             Ok(message) => AppEvent::Sent(outgoing, channel.channel_id, Box::new(message)),
             Err(err) => AppEvent::SendFailed(outgoing, needs_scope(&err, "ChannelMessage.Send", false)),
         };
@@ -1722,10 +1830,10 @@ fn spawn_send(
     tx: mpsc::UnboundedSender<AppEvent>,
     outgoing: u64,
     chat_id: String,
-    text: String,
+    message: OutgoingMessage,
 ) {
     tokio::spawn(async move {
-        let event = match client.send_message(&chat_id, &text).await {
+        let event = match client.send_message(&chat_id, &message).await {
             Ok(message) => AppEvent::Sent(outgoing, chat_id, Box::new(message)),
             Err(err) => AppEvent::SendFailed(outgoing, describe(&err)),
         };
@@ -1742,10 +1850,32 @@ fn spawn_hide(
 ) {
     tokio::spawn(async move {
         if let Err(err) = client.set_chat_hidden(&chat_id, &user, hidden).await {
-            let message = needs_scope(&err, "Chat.ReadWrite", false);
+            let message = hide_failure(&err);
             drop(tx.send(AppEvent::HideFailed(chat_id, hidden, message)));
         }
     });
+}
+
+/// What to say when hiding or showing a chat failed.
+///
+/// Graph refuses to hide a chat that is pinned in Teams, and there is no
+/// API that can unpin one, so that refusal has to point at the Teams
+/// client rather than at a permission the app could ask for.
+fn hide_failure(err: &boomslang::error::Error) -> String {
+    if let boomslang::error::Error::Api {
+        code: _,
+        message,
+        status,
+    } = err
+    {
+        if message.contains("is pinned for the user") {
+            return "it is pinned in Teams: unpin it there first, then hide it again".to_string();
+        }
+        if *status == 404 {
+            return "Teams no longer has this chat".to_string();
+        }
+    }
+    needs_scope(err, "Chat.ReadWrite", false)
 }
 
 fn spawn_leave(
@@ -1783,6 +1913,7 @@ fn spawn_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boomslang::api::chats::ChatMember;
 
     #[test]
     fn slash_commands_map_to_actions() {
@@ -1861,6 +1992,23 @@ mod tests {
         assert!(!app.overlay_is_open());
     }
 
+    fn app_with_a_person() -> App {
+        let mut app = App::default();
+        app.set_chats(vec![Chat {
+            id: "c1".into(),
+            topic: Some("Design".into()),
+            members: vec![ChatMember {
+                id: None,
+                user_id: Some("u1".into()),
+                display_name: Some("Steven Baker".into()),
+                email: Some("sbaker@smartofficesinc.com".into()),
+                tenant_id: None,
+            }],
+            ..Chat::default()
+        }]);
+        app
+    }
+
     fn app_with_chats() -> App {
         let mut app = App::default();
         app.set_chats(
@@ -1928,6 +2076,187 @@ mod tests {
         apply_event(&mut app, AppEvent::HideFailed("beta".into(), true, message));
         assert_eq!(app.visible_chats().len(), 3);
         assert!(app.error.is_some());
+    }
+
+    #[test]
+    fn a_pinned_chat_says_where_to_unpin_it() {
+        let err = boomslang::error::Error::Api {
+            code: "BadRequest".into(),
+            message: "Chat '19:abc' is pinned for the user. Unpin the chat and try again".into(),
+            status: 400,
+        };
+        let message = hide_failure(&err);
+        assert!(message.contains("pinned in Teams"), "{message}");
+    }
+
+    #[test]
+    fn a_vanished_chat_says_so() {
+        let err = boomslang::error::Error::Api {
+            code: "NotFound".into(),
+            message: "Chat with Id '19:abc' could not be found".into(),
+            status: 404,
+        };
+        let message = hide_failure(&err);
+        assert!(message.contains("no longer has this chat"), "{message}");
+    }
+
+    #[test]
+    fn a_refused_hide_still_says_which_scope_to_add() {
+        let err = boomslang::error::Error::Api {
+            code: "Forbidden".into(),
+            message: "Missing scope permissions on the request.".into(),
+            status: 403,
+        };
+        let message = hide_failure(&err);
+        assert!(message.contains("Chat.ReadWrite"), "{message}");
+    }
+
+    #[test]
+    fn an_at_opens_the_mention_picker_and_a_name_is_inserted() {
+        let mut app = app_with_a_person();
+        app.focus = Focus::Compose;
+
+        // The `@` opens the picker instead of going into the text.
+        assert!(handle_key(&mut app, key(KeyCode::Char('@'))).is_none());
+        assert!(matches!(app.overlay, Overlay::Mentions(_)));
+        assert_eq!(app.compose.text(), "");
+
+        // Typing narrows the list, and Enter picks the person.
+        handle_key(&mut app, key(KeyCode::Char('s')));
+        handle_key(&mut app, key(KeyCode::Char('b')));
+        handle_key(&mut app, key(KeyCode::Enter));
+
+        assert!(matches!(app.overlay, Overlay::None));
+        assert_eq!(app.compose.text(), "@Steven Baker ");
+        assert_eq!(app.compose_mentions.len(), 1);
+        assert_eq!(
+            app.compose_mentions.first().map(|m| m.name.as_str()),
+            Some("Steven Baker")
+        );
+    }
+
+    #[test]
+    fn an_at_inside_a_word_is_left_alone() {
+        let mut app = app_with_a_person();
+        app.focus = Focus::Compose;
+        handle_key(&mut app, key(KeyCode::Char('a')));
+        handle_key(&mut app, key(KeyCode::Char('@')));
+        assert!(matches!(app.overlay, Overlay::None));
+        assert_eq!(app.compose.text(), "a@");
+    }
+
+    #[test]
+    fn escape_leaves_the_mention_picker_empty_handed() {
+        let mut app = app_with_a_person();
+        app.focus = Focus::Compose;
+        handle_key(&mut app, key(KeyCode::Char('@')));
+        handle_key(&mut app, key(KeyCode::Char('s')));
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert!(matches!(app.overlay, Overlay::None));
+        assert_eq!(app.compose.text(), "");
+        assert_eq!(app.compose_mentions, Vec::new());
+    }
+
+    #[test]
+    fn the_mention_picker_offers_the_people_in_the_chat() {
+        let mut app = app_with_a_person();
+        app.focus = Focus::Compose;
+        open_mentions(&mut app);
+        assert!(
+            matches!(app.overlay, Overlay::Mentions(_)),
+            "the picker did not open"
+        );
+        if let Overlay::Mentions(picker) = &app.overlay {
+            assert_eq!(picker.visible().len(), 1);
+            assert_eq!(
+                picker.selected().map(|c| c.draft.name.as_str()),
+                Some("Steven Baker")
+            );
+        }
+    }
+
+    #[test]
+    fn the_mention_picker_finds_someone_by_email_handle() {
+        let mut app = app_with_a_person();
+        app.focus = Focus::Compose;
+        open_mentions(&mut app);
+        handle_mention_key(&mut app, key(KeyCode::Char('s')));
+        handle_mention_key(&mut app, key(KeyCode::Char('b')));
+        handle_mention_key(&mut app, key(KeyCode::Char('a')));
+        handle_mention_key(&mut app, key(KeyCode::Char('k')));
+        assert!(
+            matches!(app.overlay, Overlay::Mentions(_)),
+            "the picker did not open"
+        );
+        if let Overlay::Mentions(picker) = &app.overlay {
+            assert_eq!(picker.query(), "sbak");
+            assert_eq!(picker.visible().len(), 1);
+        }
+    }
+
+    /// A meeting chat that does not list its people, beside a chat
+    /// that does.
+    fn app_with_a_meeting_chat() -> App {
+        let mut app = App::default();
+        app.me = Some("me".into());
+        app.set_chats(vec![
+            Chat {
+                id: "m1".into(),
+                topic: Some("Marketing Mtg.".into()),
+                members: Vec::new(),
+                ..Chat::default()
+            },
+            Chat {
+                id: "c2".into(),
+                topic: Some("Ordinary".into()),
+                members: vec![ChatMember {
+                    id: None,
+                    user_id: Some("me".into()),
+                    display_name: Some("Nick Campbell".into()),
+                    email: None,
+                    tenant_id: Some("t1".into()),
+                }],
+                ..Chat::default()
+            },
+        ]);
+        app
+    }
+
+    #[test]
+    fn a_meeting_chat_takes_the_tenant_from_another_chat() {
+        let app = app_with_a_meeting_chat();
+        assert_eq!(app.chats().len(), 2);
+        assert_eq!(
+            app.chats()
+                .first()
+                .map(|chat| hide_tenant(&app, chat, "me")),
+            Some(Some("t1"))
+        );
+    }
+
+    #[test]
+    fn a_chat_that_names_no_tenant_anywhere_names_none() {
+        let mut app = app_with_a_meeting_chat();
+        app.me = Some("someone-else".into());
+        assert_eq!(
+            app.chats()
+                .first()
+                .map(|chat| hide_tenant(&app, chat, "someone-else")),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn the_tenant_of_the_chat_is_the_last_word() {
+        let mut app = app_with_a_meeting_chat();
+        app.me = Some("someone-else".into());
+        let meeting = Chat {
+            id: "m1".into(),
+            topic: Some("Marketing Mtg.".into()),
+            tenant_id: Some("t2".into()),
+            ..Chat::default()
+        };
+        assert_eq!(hide_tenant(&app, &meeting, "someone-else"), Some("t2"));
     }
 
     #[test]

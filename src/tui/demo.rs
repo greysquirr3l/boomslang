@@ -34,7 +34,7 @@ fn member(id: &str, name: &str) -> ChatMember {
         id: Some(format!("m-{id}")),
         user_id: Some(id.into()),
         display_name: Some(name.into()),
-        principal_name: None,
+        email: None,
         tenant_id: None,
     }
 }
@@ -129,6 +129,7 @@ fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
         last_message: last,
         last_updated: Some(ago(3)),
         viewpoint: Some(Viewpoint { last_read: Some(ago(20)), is_hidden: false }),
+        tenant_id: None,
         channel: None,
     };
     let one = |id: &str, (uid, name): (&str, &str), minutes: i64, text: &str, read: i64| Chat {
@@ -139,6 +140,7 @@ fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
         last_message: Some(message(&format!("{id}-last"), (uid, name), ago(minutes), text)),
         last_updated: Some(ago(minutes)),
         viewpoint: Some(Viewpoint { last_read: Some(ago(read)), is_hidden: false }),
+        tenant_id: None,
         channel: None,
     };
     let group = |id: &str, topic: &str, kind: &str, minutes: i64, from: (&str, &str), text: &str| Chat {
@@ -149,6 +151,7 @@ fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
         last_message: Some(message(&format!("{id}-last"), from, ago(minutes), text)),
         last_updated: Some(ago(minutes)),
         viewpoint: Some(Viewpoint { last_read: Some(ago(minutes - 1)), is_hidden: false }),
+        tenant_id: None,
         channel: None,
     };
 

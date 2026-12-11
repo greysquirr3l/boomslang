@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::api::calls::{Call, Calls};
 use crate::api::channels::{ChannelRef, Channels};
-use crate::api::chats::{Chat, ChatMessage, Chats, MessagePage, Profile, UserIdentity};
+use crate::api::chats::{
+    Chat, ChatMessage, Chats, MessagePage, OutgoingMessage, Profile, UserIdentity,
+};
 use crate::api::graph::GraphClient;
 use crate::api::presence::{Presence, UserPresence};
 use crate::auth::app_token::AppTokenSource;
@@ -280,9 +282,9 @@ impl TeamsClient {
     ///
     /// Returns [`Error::Auth`] when nobody is signed in, and
     /// [`Error::Api`] when Graph refuses.
-    pub async fn send_message(&self, chat_id: &str, content: &str) -> Result<ChatMessage> {
+    pub async fn send_message(&self, chat_id: &str, message: &OutgoingMessage) -> Result<ChatMessage> {
         Chats::new(&self.graph, self.config.ui.page_size)
-            .send(chat_id, content)
+            .send(chat_id, message)
             .await
     }
 
@@ -361,10 +363,10 @@ impl TeamsClient {
         &self,
         channel: &ChannelRef,
         reply_to: Option<&str>,
-        content: &str,
+        message: &OutgoingMessage,
     ) -> Result<ChatMessage> {
         Channels::new(&self.graph, self.config.ui.page_size)
-            .post(channel, reply_to, content)
+            .post(channel, reply_to, message)
             .await
     }
 

@@ -149,6 +149,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
 
     let overlay_area = draw_overlay(frame, app, area);
+    // The mention picker is a popup above the compose box rather than a
+    // modal over everything, so it is drawn after the overlay.
+    draw_mentions(frame, app, compose);
 
     // Transitions, now that every area is known.
     for cue in std::mem::take(&mut app.cues) {
@@ -480,7 +483,7 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     if focused {
         block = block.title_bottom(
             Line::from(Span::styled(
-                " ⏎ send · ⌥⏎ newline · :emoji: · Esc back ",
+                " ⏎ send · ⌥⏎ newline · @mention · :emoji: · Esc back ",
                 Style::default().fg(theme.faint),
             ))
             .right_aligned(),
@@ -535,6 +538,54 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+/// The mention picker, drawn just above the compose box.
+fn draw_mentions(frame: &mut Frame, app: &App, compose: Rect) {
+    let Overlay::Mentions(picker) = &app.overlay else {
+        return;
+    };
+    let theme = app.theme;
+    let people = picker.visible();
+    if people.is_empty() {
+        return;
+    }
+    let rows = u16::try_from(people.len().min(8)).unwrap_or(8);
+    let width = compose.width.min(64);
+    let height = rows.saturating_add(2);
+    let x = compose.x + compose.width.saturating_sub(width) / 2;
+    let y = compose.y.saturating_sub(height);
+    let popup = Rect { x, y, width, height };
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.accent))
+        .style(Style::default().bg(theme.panel))
+        .title(Line::from(Span::styled(
+            format!(" Mention {} ", picker.query()),
+            Style::default().fg(theme.accent),
+        )));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let lines: Vec<Line> = people
+        .iter()
+        .enumerate()
+        .map(|(row, person)| {
+            let chosen = row == picker.cursor();
+            let style = if chosen {
+                Style::default().fg(theme.bg).bg(theme.accent)
+            } else {
+                Style::default().fg(theme.text)
+            };
+            let email = person.email.clone().unwrap_or_default();
+            Line::from(vec![
+                Span::styled(format!(" {} ", person.draft.name), style),
+                Span::styled(email, style.fg(theme.muted)),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let theme = app.theme;
     let t = app.t();
@@ -555,6 +606,13 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let in_channel = app.selected_chat().is_some_and(Chat::is_channel);
     let hints: &[(&str, &str)] = if app.filter_editing {
         &[("type", "search"), ("⏎", "done"), ("Esc", "clear")]
+    } else if matches!(app.overlay, Overlay::Mentions(_)) {
+        &[
+            ("type", "find"),
+            ("↑↓", "move"),
+            ("⏎", "mention"),
+            ("Esc", "cancel"),
+        ]
     } else if in_channel && app.focus == Focus::Messages {
         &[
             ("[ ]", "pick thread"),
@@ -698,6 +756,7 @@ fn help_groups() -> Vec<ShortcutsGroup> {
                 ("← → ⌥← ⌥→", "move by letter / word"),
                 ("^W  ^U", "delete word / clear"),
                 (":name:", "emoji, e.g. :rocket: :+1:"),
+                ("@name", "mention someone in the chat"),
             ],
         ),
     ]
@@ -709,9 +768,14 @@ fn draw_overlay(frame: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
     if !app.overlay_is_open() {
         return None;
     }
+    if matches!(app.overlay, Overlay::Mentions(_)) {
+        // The mention picker sits above the compose box and leaves the
+        // rest of the screen alone.
+        return None;
+    }
     paint::dim_area(frame.buffer_mut(), area, theme.bg, 0.6);
     let box_area = match &app.overlay {
-        Overlay::None => return None,
+        Overlay::None | Overlay::Mentions(_) => return None,
         Overlay::Commands(menu) => {
             let area = centered(area, 64, 16);
             frame.render_widget(Clear, area);

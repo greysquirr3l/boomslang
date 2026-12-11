@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::chats::{ChatMessage, MessagePage};
+use crate::api::chats::{ChatMessage, MessagePage, OutgoingBody, OutgoingMention, OutgoingMessage};
 use crate::api::graph::{GraphClient, Page};
 use crate::error::Result;
 
@@ -62,14 +62,12 @@ pub struct ChannelRef {
     pub membership_type: Option<String>,
 }
 
+/// The body of a channel post, with the people it mentions.
 #[derive(Serialize)]
-struct PostBody {
-    body: PostInner,
-}
-
-#[derive(Serialize)]
-struct PostInner {
-    content: String,
+struct OutgoingPostBody<'a> {
+    body: &'a OutgoingBody,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mentions: Vec<OutgoingMention>,
 }
 
 /// Channel operations. Each one maps onto a documented Graph endpoint.
@@ -132,16 +130,26 @@ impl<'a> Channels<'a> {
 
     /// `POST .../messages` — start a thread, or with `reply_to`,
     /// `POST .../messages/{message-id}/replies` — reply in one.
-    pub async fn post(&self, channel: &ChannelRef, reply_to: Option<&str>, content: &str) -> Result<ChatMessage> {
+    /// `POST /teams/{team-id}/channels/{channel-id}/messages` — post a
+    /// message, or a reply to one.
+    ///
+    /// A message with no mention goes out as plain text. One with
+    /// mentions goes out as HTML, because that is the only way Teams
+    /// renders them.
+    pub async fn post(
+        &self,
+        channel: &ChannelRef,
+        reply_to: Option<&str>,
+        message: &OutgoingMessage,
+    ) -> Result<ChatMessage> {
         let base = format!("/teams/{}/channels/{}/messages", channel.team_id, channel.channel_id);
         let path = match reply_to {
             Some(root) => format!("{base}/{root}/replies"),
             None => base,
         };
-        let body = PostBody {
-            body: PostInner {
-                content: content.to_string(),
-            },
+        let body = OutgoingPostBody {
+            body: &message.body,
+            mentions: message.mentions.clone(),
         };
         self.graph.post(&path, &body).await
     }
@@ -150,6 +158,7 @@ impl<'a> Channels<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::chats::{MentionedIdentity, MentionedUser};
 
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -175,10 +184,41 @@ mod tests {
 
     #[test]
     fn a_post_body_carries_only_the_content() -> TestResult {
-        let body = PostBody {
-            body: PostInner { content: "hi".into() },
+        let body = OutgoingPostBody {
+            body: &OutgoingBody {
+                content_type: None,
+                content: "hi".into(),
+            },
+            mentions: Vec::new(),
         };
         assert_eq!(serde_json::to_value(body)?, serde_json::json!({"body": {"content": "hi"}}));
+        Ok(())
+    }
+
+    #[test]
+    fn a_post_with_a_mention_carries_the_mention() -> TestResult {
+        let body = OutgoingPostBody {
+            body: &OutgoingBody {
+                content_type: Some("html".into()),
+                content: "<div><at id=\"0\">Ada</at> hi</div>".into(),
+            },
+            mentions: vec![OutgoingMention {
+                id: 0,
+                mention_text: "Ada".into(),
+                mentioned: MentionedIdentity {
+                    user: MentionedUser {
+                        id: "u1".into(),
+                        display_name: "Ada".into(),
+                    },
+                },
+            }],
+        };
+        let json = serde_json::to_value(body)?;
+        assert_eq!(
+            json.get("body").and_then(|b| b.get("contentType")),
+            Some(&serde_json::json!("html"))
+        );
+        assert!(json.get("mentions").is_some());
         Ok(())
     }
 }

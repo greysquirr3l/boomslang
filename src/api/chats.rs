@@ -26,6 +26,11 @@ pub struct Chat {
     /// What the signed-in person has seen of the chat.
     #[serde(default)]
     pub viewpoint: Option<Viewpoint>,
+    /// The tenant the chat belongs to. Graph sends it on every chat,
+    /// and it is the last word when nothing else says which tenant the
+    /// person hiding the chat belongs to.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
     /// Set when this entry is a team's channel rather than a chat. Graph
     /// never sends it; boomslang fills it in, and the cache keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,8 +61,10 @@ pub struct ChatMember {
     pub user_id: Option<String>,
     #[serde(default)]
     pub display_name: Option<String>,
-    #[serde(rename = "userPrincipalName", default)]
-    pub principal_name: Option<String>,
+    /// The address the member writes from. Graph sends it as `email`,
+    /// and it is what a mention is typed with: `@sbaker`.
+    #[serde(default)]
+    pub email: Option<String>,
     /// The member's home tenant, which hiding a chat has to name.
     #[serde(default)]
     pub tenant_id: Option<String>,
@@ -578,6 +585,16 @@ impl Chat {
         self.members.iter().find(|m| m.user_id.as_deref() == Some(user_id))
     }
 
+    /// The tenant of the person `user_id` in this chat.
+    ///
+    /// Graph's `teamworkUserIdentity` needs the home tenant of the
+    /// person the chat is hidden for, and refuses the request without
+    /// one. The member list knows it exactly; a meeting chat does not
+    /// always list its people, so the caller has to look elsewhere.
+    pub fn member_tenant(&self, user_id: &str) -> Option<&str> {
+        self.member(user_id).and_then(|m| m.tenant_id.as_deref())
+    }
+
     /// Whether a person can leave the chat. A one-on-one chat has no way
     /// out; it can only be hidden.
     pub fn can_leave(&self) -> bool {
@@ -640,29 +657,83 @@ pub struct Profile {
     pub display_name: Option<String>,
 }
 
-/// The body of a chat message send.
+/// The body of a message to send.
 ///
-/// The write side of a chat message takes a content string and nothing
-/// else. Graph's `chatMessageBody` has no `content_type` property — it
-/// belongs to the channel message body — and the endpoint refuses the
-/// whole request when it is present.
-#[derive(Serialize)]
-struct SendBody {
-    body: SendInner,
+/// Graph reads a body without a content type as plain text, and the
+/// property is `contentType` — in camel case, the way Graph spells
+/// everything. A body that carries a mention has to be HTML, because
+/// that is the only way the `<at>` element reaches Teams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingBody {
+    /// `text` or `html`; absent for plain text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// The message itself.
+    pub content: String,
 }
 
+/// An `@mention` on its way out.
+///
+/// The number is what the `<at>` element in the body refers to, and it
+/// has to agree with the order the mentions are listed in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingMention {
+    /// The number the body's `<at>` element carries.
+    pub id: i64,
+    /// The name shown where the mention is.
+    pub mention_text: String,
+    /// The person mentioned.
+    pub mentioned: MentionedIdentity,
+}
+
+/// Who a mention names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionedIdentity {
+    /// The person.
+    pub user: MentionedUser,
+}
+
+/// The person a mention names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionedUser {
+    /// The Entra user id, which is how Graph names a person.
+    pub id: String,
+    /// The name shown in the chat.
+    pub display_name: String,
+}
+
+/// A message ready to send: the body Graph wants, and the people it
+/// mentions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutgoingMessage {
+    /// The body.
+    pub body: OutgoingBody,
+    /// The mentions, if any.
+    pub mentions: Vec<OutgoingMention>,
+}
+
+/// The body of a message that carries mentions.
 #[derive(Serialize)]
-struct SendInner {
-    content: String,
+struct OutgoingSendBody<'a> {
+    body: &'a OutgoingBody,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mentions: Vec<OutgoingMention>,
 }
 
 /// A user as hiding a chat names them: Graph's `teamworkUserIdentity`.
+///
+/// The tenant is not optional. Graph refuses a hiding request that does
+/// not name one — "`TenantId` for the user must be specified" — so the
+/// type carries it rather than letting it be left out by accident.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserIdentity {
     pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tenant_id: Option<String>,
+    pub tenant_id: String,
 }
 
 #[derive(Serialize)]
@@ -747,12 +818,15 @@ impl<'a> Chats<'a> {
             .await
     }
 
-    /// `POST /chats/{chat-id}/messages` — send a plain-text message.
-    pub async fn send(&self, chat_id: &str, content: &str) -> Result<ChatMessage> {
-        let body = SendBody {
-            body: SendInner {
-                content: content.to_string(),
-            },
+    /// `POST /chats/{chat-id}/messages` — send a message.
+    ///
+    /// A message with no mention goes out as plain text, the way it
+    /// always has. One with mentions goes out as HTML, because that is
+    /// the only way Teams renders them.
+    pub async fn send(&self, chat_id: &str, message: &OutgoingMessage) -> Result<ChatMessage> {
+        let body = OutgoingSendBody {
+            body: &message.body,
+            mentions: message.mentions.clone(),
         };
         self.graph.post(&format!("/chats/{chat_id}/messages"), &body).await
     }
@@ -786,10 +860,16 @@ mod tests {
     #[test]
     fn the_send_body_carries_the_content_and_nothing_else(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let body = SendBody {
-            body: SendInner {
+        let message = OutgoingMessage {
+            body: OutgoingBody {
+                content_type: None,
                 content: "hello".to_string(),
             },
+            mentions: Vec::new(),
+        };
+        let body = OutgoingSendBody {
+            body: &message.body,
+            mentions: message.mentions.clone(),
         };
 
         let json = serde_json::to_value(&body)?;
@@ -804,6 +884,65 @@ mod tests {
         );
         assert!(!inner.contains_key("content_type"));
         assert!(!inner.contains_key("contentType"));
+        // No mention, so no mention list goes with it.
+        assert!(json.get("mentions").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_with_a_mention_is_html_and_carries_the_mention(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let message = OutgoingMessage {
+            body: OutgoingBody {
+                content_type: Some("html".to_string()),
+                content: "<div><at id=\"0\">Ada</at> hello</div>".to_string(),
+            },
+            mentions: vec![OutgoingMention {
+                id: 0,
+                mention_text: "Ada".to_string(),
+                mentioned: MentionedIdentity {
+                    user: MentionedUser {
+                        id: "u1".to_string(),
+                        display_name: "Ada".to_string(),
+                    },
+                },
+            }],
+        };
+        let body = OutgoingSendBody {
+            body: &message.body,
+            mentions: message.mentions.clone(),
+        };
+
+        let json = serde_json::to_value(&body)?;
+        let inner = json
+            .get("body")
+            .and_then(serde_json::Value::as_object)
+            .ok_or("the body was not an object")?;
+        assert_eq!(
+            inner.get("contentType").and_then(serde_json::Value::as_str),
+            Some("html")
+        );
+        let mentions = json
+            .get("mentions")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("the mentions were not a list")?;
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(
+            mentions
+                .first()
+                .and_then(|m| m.get("id"))
+                .and_then(serde_json::Value::as_i64),
+            Some(0)
+        );
+        assert_eq!(
+            mentions
+                .first()
+                .and_then(|m| m.get("mentioned"))
+                .and_then(|m| m.get("user"))
+                .and_then(|u| u.get("id"))
+                .and_then(serde_json::Value::as_str),
+            Some("u1")
+        );
         Ok(())
     }
 
@@ -870,7 +1009,7 @@ mod tests {
             id: Some(format!("membership-{id}")),
             user_id: Some(id.into()),
             display_name: Some(name.into()),
-            principal_name: None,
+            email: None,
             tenant_id: None,
         };
         let chat = Chat {
@@ -906,7 +1045,7 @@ mod tests {
                 id: Some("u1".into()),
                 user_id: Some("u1".into()),
                 display_name: Some("Ada".into()),
-                principal_name: None,
+                email: None,
                 tenant_id: None,
             }],
             ..Chat::default()
@@ -917,9 +1056,40 @@ mod tests {
     #[test]
     fn the_hide_body_names_the_user_and_tenant(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let user = UserIdentity { id: "u1".into(), tenant_id: Some("t1".into()) };
+        let user = UserIdentity { id: "u1".into(), tenant_id: "t1".into() };
         let json = serde_json::to_value(HideBody { user: &user })?;
         assert_eq!(json, serde_json::json!({"user": {"id": "u1", "tenantId": "t1"}}));
+        Ok(())
+    }
+
+    #[test]
+    fn a_meeting_chat_names_its_own_tenant(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        // A meeting chat does not always list its people, so the member
+        // list cannot be the only source of the tenant.
+        let chat: Chat =
+            serde_json::from_str(r#"{"id":"c1","chatType":"meeting","tenantId":"t1"}"#)?;
+        assert_eq!(chat.member_tenant("me"), None);
+        assert_eq!(chat.tenant_id.as_deref(), Some("t1"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_members_own_tenant_is_the_one_named(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let chat: Chat = serde_json::from_str(
+            r#"{"id":"c1","tenantId":"t2","members":[{"userId":"me","tenantId":"t1"}]}"#,
+        )?;
+        assert_eq!(chat.member_tenant("me"), Some("t1"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_chat_with_no_tenant_anywhere_names_none(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let chat: Chat = serde_json::from_str(r#"{"id":"c1"}"#)?;
+        assert_eq!(chat.member_tenant("me"), None);
+        assert_eq!(chat.tenant_id, None);
         Ok(())
     }
 
@@ -945,7 +1115,7 @@ mod tests {
                 id: Some("u1".into()),
                 user_id: Some("u1".into()),
                 display_name: Some("Ada".into()),
-                principal_name: None,
+                email: None,
                 tenant_id: None,
             }],
             ..Chat::default()

@@ -167,6 +167,7 @@ impl MessageCache {
                 a.id != b.id
                     || a.topic != b.topic
                     || a.members != b.members
+                    || a.tenant_id != b.tenant_id
                     || a.last_activity() != b.last_activity()
                     || a.is_hidden() != b.is_hidden()
             });

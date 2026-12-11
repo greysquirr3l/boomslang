@@ -65,6 +65,9 @@ and call signalling — in the terminal.
 - **Search and compose.** `f` fuzzy-searches chats by name or member as you type (`gh` finds "Grace Hopper"), best match first, with the matched letters highlighted.
   The editor has a real cursor, word motions, multi-line messages
   (`⌥⏎`/`⇧⏎`), bracketed paste and `:shortcode:` emoji.
+  An `@` at the start of a word opens a picker of the people in the chat:
+  type a name or an email handle (`sbak` finds "Steven Baker"), `⏎` picks
+  them, and the name goes out as a real mention, so Teams notifies them.
 - **Pins.** `p` (or `/pin`) pins the selected chat to the top of the list,
   and again unpins it. Pins are kept in `pins.json` beside the config.
 - **Hide and leave.** `x` (or `/hide`) hides the selected chat; it comes
@@ -72,6 +75,8 @@ and call signalling — in the terminal.
   `x` shows it again. `X` (or `/leave`) leaves a group chat, after asking.
   Leaving needs a permission the default sign-in leaves out — see
   [Optional permissions](#optional-permissions).
+  A chat pinned in Teams cannot be hidden: Graph refuses until it is
+  unpinned there, and says so rather than failing quietly.
 - **Channels.** Each team you're in gets a heading under your chats, with
   its channels beneath it (General first). A channel reads as threads: each
   post with its latest replies indented under it. `[` and `]` pick a
@@ -311,6 +316,7 @@ src/
 | `PgUp` `PgDn`, wheel | scroll messages; past the top loads older history |
 | `Enter` `i` | write; `Enter` sends, `⌥⏎` / `⇧⏎` / `^J` adds a line |
 | `^W` `^U` `⌥←` `⌥→` | delete word, clear, move by word |
+| `@` | mention someone in the chat |
 | `f` `^F` | search chats |
 | `n` | next unread chat |
 | `o` | open the newest link on screen |

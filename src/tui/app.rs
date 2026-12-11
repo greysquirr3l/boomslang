@@ -11,7 +11,9 @@ use cornichon::{ColorDepth, Density, Motion, Palette, TextEditor, ToastKind, Toa
 
 use crate::api::chats::Chat;
 use crate::cache::{History, MessageCache};
+use crate::mentions::DraftMention;
 use crate::tui::fuzzy;
+use crate::tui::mentions::MentionPicker;
 
 /// Extra score for a search word found in a chat's own name rather than
 /// only among its members.
@@ -42,6 +44,8 @@ pub enum Overlay {
     Commands(SlashMenu),
     /// The chat picker.
     ChatPicker(SelectMenu),
+    /// The people a message can mention.
+    Mentions(MentionPicker),
     /// The keyboard reference.
     Help,
     /// A question to answer before something that cannot be undone.
@@ -111,6 +115,8 @@ pub struct App {
     pub me_name: Option<String>,
     pub selected: usize,
     pub compose: TextEditor,
+    /// The people the compose box mentions, waiting to be sent.
+    pub compose_mentions: Vec<DraftMention>,
     pub focus: Focus,
     pub status: String,
     pub error: Option<String>,
@@ -208,6 +214,7 @@ impl App {
             me_name: None,
             selected: 0,
             compose: TextEditor::default(),
+            compose_mentions: Vec::new(),
             focus: Focus::Chats,
             status: "starting".to_string(),
             error: None,
@@ -270,6 +277,19 @@ impl App {
         &self.cache.chats
     }
 
+    /// The tenant the signed-in person belongs to, as the chats that
+    /// list them say.
+    ///
+    /// A meeting chat does not always list its people, so the tenant
+    /// has to be found somewhere else; every other chat the person is
+    /// in knows it.
+    pub fn my_tenant(&self) -> Option<&str> {
+        let me = self.me.as_deref()?;
+        self.chats()
+            .iter()
+            .find_map(|chat| chat.member_tenant(me))
+    }
+
     pub fn selected_chat(&self) -> Option<&Chat> {
         self.chats().get(self.selected)
     }
@@ -310,6 +330,15 @@ impl App {
         if !self.visible_chats().contains(&self.selected) {
             self.select_first();
         }
+    }
+
+    /// Put a mention into the compose box, and remember it for the send.
+    ///
+    /// The compose box holds plain text, so the person is remembered
+    /// beside it: on the way out the text becomes a real mention.
+    pub fn insert_mention(&mut self, person: DraftMention) {
+        self.compose.insert_str(&person.text());
+        self.compose_mentions.push(person);
     }
 
     /// Hide a chat or show it again, here; Graph is told separately. When
@@ -826,7 +855,7 @@ impl App {
         let action = match &mut self.overlay {
             // A confirmation is answered in the key handler, which knows
             // what to do next.
-            Overlay::None | Overlay::Confirm(_) => return None,
+            Overlay::None | Overlay::Confirm(_) | Overlay::Mentions(_) => return None,
             Overlay::Help => {
                 self.overlay = Overlay::None;
                 return None;
@@ -1070,7 +1099,7 @@ mod tests {
             id: None,
             user_id: Some("u".into()),
             display_name: Some("Grace Hopper".into()),
-            principal_name: None,
+            email: None,
             tenant_id: None,
         });
         app.set_chats(vec![c, chat("y")]);
