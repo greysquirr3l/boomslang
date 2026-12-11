@@ -155,13 +155,14 @@ pub enum Pictures {
 }
 
 impl Pictures {
-    /// What the setting says.
+    /// What the setting says, if it says anything.
     #[must_use]
-    pub fn parse(setting: &str) -> Self {
+    pub fn parse(setting: &str) -> Option<Self> {
         match setting {
-            "blocks" => Self::Blocks,
-            "link" => Self::Link,
-            _ => Self::Both,
+            "auto" | "both" => Some(Self::Both),
+            "blocks" => Some(Self::Blocks),
+            "link" => Some(Self::Link),
+            _ => None,
         }
     }
 }

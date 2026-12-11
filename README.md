@@ -211,6 +211,7 @@ motion = "full"       # reduced = transitions only; off = nothing moves
 density = "cozy"      # compact = flat bubbles, one-line chat rows
 color = "auto"        # truecolor or 256 to override detection
 notify = true         # desktop notifications when the window is behind
+pictures = "auto"     # blocks with a link to the picture; blocks or link alone
 splash = true         # the opening animation
 ```
 

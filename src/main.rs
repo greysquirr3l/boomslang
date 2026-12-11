@@ -460,7 +460,15 @@ fn configure(app: &mut App, config: &Config) {
     app.density = Density::parse(&ui.density);
     app.depth = ColorDepth::detect(&ui.color);
     app.notify = ui.notify;
-    app.picture_mode = picture_mode(ui);
+    let mode = Pictures::parse(&ui.pictures).unwrap_or_else(|| {
+        app.toast(
+            ToastKind::Error,
+            format!("Unknown pictures setting “{}”", ui.pictures),
+            "using blocks with a link to the picture",
+        );
+        Pictures::Both
+    });
+    app.picture_mode = mode;
     // https://no-color.org: an explicit request for no colour wins.
     app.theme = if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         MONO
@@ -653,14 +661,6 @@ async fn event_loop(
     save_cache(&mut app, ctx.cache_path.as_deref());
     restore_terminal(&mut terminal)?;
     result
-}
-
-/// How pictures are drawn.
-///
-/// The blocks are what the terminal can show; the link is for the
-/// picture itself, which is worth seeing properly.
-fn picture_mode(ui: &boomslang::config::UiConfig) -> Pictures {
-    Pictures::parse(&ui.pictures)
 }
 
 /// Put the unread count in the terminal's title, when it changed.
