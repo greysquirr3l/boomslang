@@ -1,6 +1,10 @@
-# boomslang
+<p align="center">
+  <img src="assets/boomslang.png" alt="boomslang: a green snake coiled in an S" width="160">
+</p>
 
-A terminal UI Microsoft Teams client, in Rust.
+<h1 align="center">boomslang</h1>
+
+<p align="center">A terminal UI Microsoft Teams client, in Rust.</p>
 
 ![boomslang, in its own theme](docs/screenshots/boomslang.svg)
 
@@ -131,6 +135,13 @@ cargo build --release
 ./target/release/boomslang --help
 ```
 
+To put `boomslang` on your `PATH` (in `~/.cargo/bin`), install it from the
+checkout instead:
+
+```bash
+cargo install --path . --locked
+```
+
 ## Register your Azure AD application
 
 boomslang signs in with **your own** app registration, not one shipped by
@@ -247,6 +258,7 @@ the config file is plain text — keep it out of version control.
 ```bash
 boomslang login               # browser sign-in; opens a page and waits for you
 boomslang login --device-code # the code-and-URL flow instead
+boomslang logout              # forget the cached token
 boomslang chats               # list chats
 boomslang messages <chat-id>  # print a chat's messages
 boomslang send <chat-id> "hi"
@@ -309,7 +321,7 @@ and the client-credentials grant for the application itself. Both implement
 the same `CredentialSource` port, so the client never knows which one it
 is talking to.
 
-```bash
+```plaintext
 src/
   auth/
     types.rs       audience, tenant, client, scopes, Redacted, TokenIdentity
@@ -379,7 +391,7 @@ not implemented in boomslang.
 
 ## Layout
 
-```bash
+```plaintext
 src/
   main.rs        CLI, event loop, wiring
   lib.rs         the library half: the client itself
@@ -397,6 +409,11 @@ src/
     fx.rs        presence and chat-list times
     demo.rs      the made-up workspace behind `boomslang demo`
   cornichon_menu.rs  the cornichon widgets, in one place
+examples/
+  screenshots.rs renders docs/screenshots/*.svg from the demo workspace
+assets/          the logo
+docs/            the screenshots the README shows
+tests/           integration tests
 ```
 
 ## Licence
