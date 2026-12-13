@@ -58,10 +58,7 @@ and call signalling — in the terminal.
   desktop's own notification daemon where there is one — GNOME, KDE Plasma,
   XFCE, Cinnamon and MATE answer to the same call, and so do the daemons
   that window managers use, dunst and mako and swaync — and to the terminal
-  otherwise (OSC 9: iTerm2, WezTerm, Ghostty, kitty, foot; tmux passes it
-  through when `set -g allow-passthrough on` is in its config).
-  `notify_channel` picks between them: `auto`, `terminal`, `desktop` or
-  `both`.
+  otherwise, with the escape sequence that terminal answers to.
 - **Motion.** An opening screen where the wordmark decrypts out of glyph
   rain and a snake crosses underneath; a gradient that flows round the
   focused pane; shimmer on the wordmark; skeleton loaders; and transitions
@@ -231,6 +228,7 @@ density = "cozy"        # compact = flat bubbles, one-line chat rows
 color = "auto"          # truecolor or 256 to override detection
 notify = true           # desktop notifications when the window is behind
 notify_channel = "auto" # auto, terminal, desktop or both
+notify_protocol = "auto" # auto, osc9, osc777 or osc99
 pictures = "auto"       # blocks with a link to the picture; blocks or link alone
 splash = true           # the opening animation
 ```
@@ -258,6 +256,43 @@ and the session file that goes with it.
 The client secret is only needed for the call paths, which use the
 client-credentials grant. It is wrapped so it never reaches a log line, but
 the config file is plain text — keep it out of version control.
+
+### Notifications
+
+Two settings decide where a notification goes and how the terminal is
+asked for it.
+
+`notify_channel` picks the destination: `auto` (the desktop's own
+notification daemon when it answers, the terminal otherwise), `terminal`,
+`desktop`, or `both`. The daemon is the freedesktop one, so GNOME, KDE
+Plasma, XFCE, Cinnamon and MATE answer to the same call, and so do the
+daemons that window managers use — dunst, mako, swaync, waybar. There is
+nothing to install per desktop. The terminal is the fallback: a
+notification the daemon refuses still goes out rather than nowhere. A
+remote session keeps to the terminal, because the bus on the machine it
+is running on belongs to the machine, and nobody is watching it.
+
+`notify_protocol` picks the escape sequence: `auto` works it out from
+the environment, and `osc9`, `osc777` and `osc99` ask for one by name.
+
+| Sequence | Terminals |
+| --- | --- |
+| OSC 9 | iTerm2, Ghostty, WezTerm, Contour |
+| OSC 777 | gnome-terminal, Tilix, Terminator, xfce4-terminal, Windows Terminal, Konsole, rxvt |
+| OSC 99 | kitty, foot |
+
+Two of them need something from the terminal:
+
+- **Windows Terminal** keeps OSC 777 behind a setting of its own —
+  `"compatibility.allowOSC777": true` in `settings.json` — which is off
+  by default. Its OSC 9 is the ConEmu family, not a notification.
+- **The VTE terminals** treat OSC 777 as a legacy API that the
+  application has to enable, so it depends on the terminal: gnome-terminal
+  does, others may not.
+
+Inside tmux the sequence is wrapped in a passthrough, which tmux only
+passes on when `set -g allow-passthrough on` is in its config. Inside GNU
+screen it is wrapped the same way.
 
 ## Use it
 

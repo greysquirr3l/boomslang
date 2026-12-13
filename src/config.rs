@@ -124,6 +124,10 @@ pub struct UiConfig {
     /// `desktop` or `both`.
     #[serde(default = "default_notify_channel")]
     pub notify_channel: String,
+    /// The escape sequence the terminal is asked with: `auto` (the one
+    /// the terminal answers to), `osc9`, `osc777` or `osc99`.
+    #[serde(default = "default_notify_protocol")]
+    pub notify_protocol: String,
     /// How pictures are drawn: `auto` draws them as coloured
     /// blocks with a link to the picture itself, `blocks` leaves the
     /// link out, and `link` shows only the link.
@@ -158,6 +162,10 @@ fn default_notify_channel() -> String {
     "auto".to_string()
 }
 
+fn default_notify_protocol() -> String {
+    "auto".to_string()
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -186,6 +194,7 @@ impl Default for UiConfig {
             color: default_color(),
             notify: true,
             notify_channel: default_notify_channel(),
+            notify_protocol: default_notify_protocol(),
             pictures: default_pictures(),
             splash: true,
         }
@@ -495,6 +504,7 @@ mod tests {
         assert_eq!(config.ui.theme, "boomslang");
         assert_eq!(config.ui.motion, "full");
         assert_eq!(config.ui.notify_channel, "auto");
+        assert_eq!(config.ui.notify_protocol, "auto");
         assert!(config.ui.notify && config.ui.splash && config.ui.cache);
         Ok(())
     }

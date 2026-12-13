@@ -39,7 +39,7 @@ use boomslang::config::Config;
 use boomslang::cornichon_menu::{chat_picker, command_menu};
 use boomslang::images::{Pictures, Thumb};
 use boomslang::mentions::DraftMention;
-use boomslang::notify::{Channel, Notifier};
+use boomslang::notify::{Channel, Notifier, Protocol};
 use boomslang::teams::TeamsClient;
 use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
 use boomslang::tui::mentions::{Candidate, MentionAction, MentionPicker};
@@ -469,7 +469,15 @@ fn configure(app: &mut App, config: &Config) {
         );
         Channel::Auto
     });
-    app.notifier = Notifier::new(ui.notify, channel);
+    let protocol = Protocol::parse(&ui.notify_protocol).unwrap_or_else(|| {
+        app.toast(
+            ToastKind::Error,
+            format!("Unknown notify_protocol setting “{}”", ui.notify_protocol),
+            "using auto — the sequence the terminal answers to",
+        );
+        Protocol::Auto
+    });
+    app.notifier = Notifier::new(ui.notify, channel, protocol);
     let mode = Pictures::parse(&ui.pictures).unwrap_or_else(|| {
         app.toast(
             ToastKind::Error,
