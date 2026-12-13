@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use crate::api::calls::{Call, Calls};
 use crate::api::channels::{ChannelRef, Channels};
@@ -219,6 +220,15 @@ impl TeamsClient {
     /// Returns [`Error::Io`] when the session file cannot be removed.
     pub fn sign_out(&self) -> Result<()> {
         self.session.clear()
+    }
+
+    /// When Graph last asked us to slow down, and until when.
+    ///
+    /// The limit belongs to the application rather than to the call
+    /// that met it, so it is kept for as long as the client lives.
+    /// Nothing is asked of the service while this is in the future.
+    pub fn throttled_until(&self) -> Option<Instant> {
+        self.graph.throttled_until()
     }
 
     // ---- chat ----------------------------------------------------------

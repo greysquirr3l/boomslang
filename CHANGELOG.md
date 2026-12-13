@@ -24,6 +24,14 @@ versions follow [semantic versioning](https://semver.org/).
 - OSC 99, kitty's own protocol, for kitty and foot.
 - GNU screen gets the same passthrough wrapping tmux does.
 
+### Fixed
+
+- A rate limit is answered instead of ignored. When Graph says 429, the
+  wait it asked for is honoured, and a backoff of our own — five seconds,
+  doubling with every refusal in a row, up to five minutes — is used
+  when it says nothing. Nothing is asked of the service during the wait,
+  and the status bar counts down to the moment it can be asked again.
+
 ### Changed
 
 - A remote session keeps its notifications to the terminal. The bus on
@@ -31,6 +39,11 @@ versions follow [semantic versioning](https://semver.org/).
   watching it.
 - The multiplexer wrapping doubles every escape in the sequence rather
   than the one at its head, which the two-chunk kitty sequence needs.
+- The presence of everyone in the chat list is not fetched while the
+  terminal is in the background. It is the largest of the calls and the
+  least worth the quota — it paints the dots beside the names, and
+  nobody reads them in a window they are not looking at. Coming back to
+  the window fetches them again.
 
 ## 0.1.0
 
