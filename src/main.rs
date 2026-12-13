@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
-use std::io::{Stdout, Write};
+use std::io::Stdout;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,6 +39,7 @@ use boomslang::config::Config;
 use boomslang::cornichon_menu::{chat_picker, command_menu};
 use boomslang::images::{Pictures, Thumb};
 use boomslang::mentions::DraftMention;
+use boomslang::notify::{Channel, Notifier};
 use boomslang::teams::TeamsClient;
 use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
 use boomslang::tui::mentions::{Candidate, MentionAction, MentionPicker};
@@ -460,7 +461,15 @@ fn configure(app: &mut App, config: &Config) {
     app.motion = Motion::parse(&ui.motion);
     app.density = Density::parse(&ui.density);
     app.depth = ColorDepth::detect(&ui.color);
-    app.notify = ui.notify;
+    let channel = Channel::parse(&ui.notify_channel).unwrap_or_else(|| {
+        app.toast(
+            ToastKind::Error,
+            format!("Unknown notify_channel setting “{}”", ui.notify_channel),
+            "using auto — the desktop's own daemon, or the terminal",
+        );
+        Channel::Auto
+    });
+    app.notifier = Notifier::new(ui.notify, channel);
     let mode = Pictures::parse(&ui.pictures).unwrap_or_else(|| {
         app.toast(
             ToastKind::Error,
@@ -815,27 +824,6 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result
     )?;
     terminal.show_cursor()?;
     Ok(())
-}
-
-/// A desktop notification through the terminal: OSC 9, which iTerm2,
-/// `WezTerm`, Ghostty, kitty and Windows Terminal all raise as a system
-/// notification. Inside tmux it is wrapped so tmux passes it through.
-fn notify(title: &str, body: &str) {
-    let clean = |s: &str| -> String {
-        s.chars()
-            .filter(|c| !c.is_control())
-            .take(180)
-            .collect()
-    };
-    let text = format!("{} — {}", clean(title), clean(body));
-    let sequence = if std::env::var_os("TMUX").is_some() {
-        format!("\x1bPtmux;\x1b\x1b]9;{text}\x07\x1b\\")
-    } else {
-        format!("\x1b]9;{text}\x07")
-    };
-    let mut stdout = std::io::stdout();
-    drop(stdout.write_all(sequence.as_bytes()));
-    drop(stdout.flush());
 }
 
 /// Scroll toward older messages, asking for more history at the top.
@@ -1783,8 +1771,9 @@ fn messages_arrived(app: &mut App, chat_id: &str, page: MessagePage) {
             if app.scroll > 0 {
                 app.new_below += added.len();
             }
-            if app.notify && !app.term_focused {
-                notify("boomslang", &format!("{} new in the open chat", added.len()));
+            if !app.term_focused {
+                app.notifier
+                    .send("boomslang", &format!("{} new in the open chat", added.len()));
             }
             app.freshen(added);
         }
@@ -1830,14 +1819,14 @@ fn announce(app: &mut App, before: &HashMap<String, Option<DateTime<Utc>>>) {
     if news.len() > 3 {
         let summary = format!("{} chats have new messages", news.len());
         app.toast(ToastKind::Message, summary.clone(), "press n to jump to the next");
-        if app.notify && !app.term_focused {
-            notify("boomslang", &summary);
+        if !app.term_focused {
+            app.notifier.send("boomslang", &summary);
         }
         return;
     }
     for (title, body) in news {
-        if app.notify && !app.term_focused {
-            notify(&title, &body);
+        if !app.term_focused {
+            app.notifier.send(&title, &body);
         }
         app.toast(ToastKind::Message, title, body);
     }

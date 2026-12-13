@@ -21,6 +21,10 @@ crossterm = "0.29.0"
 dirs = "7.0.0"
 # Pictures in messages, shrunk for the terminal.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+# The desktop's own notification daemon, over D-Bus. Pure Rust, so the
+# tree keeps its freedom from a C toolchain, and on tokio, which is
+# already here.
+notify-rust = { version = "4.19.0", default-features = false, features = ["z-with-tokio"] }
 rand = "0.9.5"
 ratatui = "0.30.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2", "charset", "stream", "form", "query"] }

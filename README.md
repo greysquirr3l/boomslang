@@ -54,9 +54,14 @@ and call signalling — in the terminal.
   what arrived below. Messages you send show at once with a spinner and are
   handed back to the compose box if Graph refuses them.
 - **Notifications.** Toasts slide in for messages in other chats; with the
-  window in the background, a desktop notification goes out through the
-  terminal (OSC 9 — iTerm2, WezTerm, Ghostty, kitty, Windows Terminal; tmux
-  is passed through).
+  window in the background, a desktop notification goes out. It goes to the
+  desktop's own notification daemon where there is one — GNOME, KDE Plasma,
+  XFCE, Cinnamon and MATE answer to the same call, and so do the daemons
+  that window managers use, dunst and mako and swaync — and to the terminal
+  otherwise (OSC 9: iTerm2, WezTerm, Ghostty, kitty, foot; tmux passes it
+  through when `set -g allow-passthrough on` is in its config).
+  `notify_channel` picks between them: `auto`, `terminal`, `desktop` or
+  `both`.
 - **Motion.** An opening screen where the wordmark decrypts out of glyph
   rain and a snake crosses underneath; a gradient that flows round the
   focused pane; shimmer on the wordmark; skeleton loaders; and transitions
@@ -219,14 +224,15 @@ base = "https://graph.microsoft.com/v1.0"
 [ui]
 poll_seconds = 5
 page_size = 50
-cache = true          # keep loaded chats and messages on disk
-theme = "boomslang"   # synthwave, aurora, ember, daylight, mono
-motion = "full"       # reduced = transitions only; off = nothing moves
-density = "cozy"      # compact = flat bubbles, one-line chat rows
-color = "auto"        # truecolor or 256 to override detection
-notify = true         # desktop notifications when the window is behind
-pictures = "auto"     # blocks with a link to the picture; blocks or link alone
-splash = true         # the opening animation
+cache = true            # keep loaded chats and messages on disk
+theme = "boomslang"     # synthwave, aurora, ember, daylight, mono
+motion = "full"         # reduced = transitions only; off = nothing moves
+density = "cozy"        # compact = flat bubbles, one-line chat rows
+color = "auto"          # truecolor or 256 to override detection
+notify = true           # desktop notifications when the window is behind
+notify_channel = "auto" # auto, terminal, desktop or both
+pictures = "auto"       # blocks with a link to the picture; blocks or link alone
+splash = true           # the opening animation
 ```
 
 With `cache = true` (the default), the chat list and the newest 200

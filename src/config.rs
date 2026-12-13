@@ -115,10 +115,15 @@ pub struct UiConfig {
     /// `auto`, `truecolor` or `256`. Auto trusts `COLORTERM`.
     #[serde(default = "default_color")]
     pub color: String,
-    /// Raise a desktop notification through the terminal (OSC 9) when a
-    /// message arrives while the window is in the background.
+    /// Raise a desktop notification when a message arrives while the
+    /// window is in the background.
     #[serde(default = "default_true")]
     pub notify: bool,
+    /// Where the notification goes: `auto` (the desktop's own daemon
+    /// when it answers, the terminal otherwise), `terminal`,
+    /// `desktop` or `both`.
+    #[serde(default = "default_notify_channel")]
+    pub notify_channel: String,
     /// How pictures are drawn: `auto` draws them as coloured
     /// blocks with a link to the picture itself, `blocks` leaves the
     /// link out, and `link` shows only the link.
@@ -149,6 +154,10 @@ fn default_color() -> String {
     "auto".to_string()
 }
 
+fn default_notify_channel() -> String {
+    "auto".to_string()
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -176,6 +185,7 @@ impl Default for UiConfig {
             density: default_density(),
             color: default_color(),
             notify: true,
+            notify_channel: default_notify_channel(),
             pictures: default_pictures(),
             splash: true,
         }
@@ -484,6 +494,7 @@ mod tests {
         assert_eq!(config.ui.poll_seconds, 9);
         assert_eq!(config.ui.theme, "boomslang");
         assert_eq!(config.ui.motion, "full");
+        assert_eq!(config.ui.notify_channel, "auto");
         assert!(config.ui.notify && config.ui.splash && config.ui.cache);
         Ok(())
     }
