@@ -43,7 +43,8 @@ and call signalling — in the terminal.
   and a click opens the one under the cursor),
   `@mentions`, and Teams' `<emoji>` tags — all kept when a line wraps.
 - **Everything a message carries.** Quoted replies, reaction chips with
-  counts (yours highlighted), files, edits (`✎`), `‼ URGENT` and
+  counts (yours highlighted), files — which are links to the OneDrive or
+  SharePoint where Teams keeps them — edits (`✎`), `‼ URGENT` and
   `! important`, an `@you` badge and tinted bubble when you are mentioned,
   and system events — calls with their length, people joining, renames,
   pins — as centred pills.

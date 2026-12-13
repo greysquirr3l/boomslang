@@ -107,6 +107,15 @@ impl Row {
             links: Vec::new(),
         }
     }
+
+    /// A row that is also a link, so that a click on it opens
+    /// something.
+    fn link(text: String, style: Style, bg: Color, href: String) -> Self {
+        Self {
+            row: BubbleRow::new(vec![Span::styled(text, style.bg(bg))], bg),
+            links: vec![href],
+        }
+    }
 }
 
 /// A quoted reply, as the rows above a message's text.
@@ -238,13 +247,17 @@ fn message_rows(message: &ChatMessage, view: &View<'_>, width: usize, bg: Color)
             .clone()
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "attachment".to_string());
-        rows.push(Row::plain(
-            truncate(&format!("📎 {name}"), width),
-            Style::default()
-                .fg(theme.link)
-                .add_modifier(Modifier::UNDERLINED),
-            bg,
-        ));
+        let text = truncate(&format!("📎 {name}"), width);
+        let style = Style::default()
+            .fg(theme.link)
+            .add_modifier(Modifier::UNDERLINED);
+        // A file lives in OneDrive or SharePoint, and the attachment
+        // says where. The link opens it in a browser, where the
+        // person's own session is what signs them in.
+        rows.push(match attachment.content_url.as_deref() {
+            Some(url) if !url.is_empty() => Row::link(text, style, bg, url.to_string()),
+            _ => Row::plain(text, style, bg),
+        });
     }
 
     for url in &pictures {
@@ -1010,6 +1023,39 @@ mod tests {
             "{:?}",
             rendered.links
         );
+    }
+
+    #[test]
+    fn a_file_comes_with_a_link_to_it() {
+        let mut m = message("1", "Steven Baker", 7, "<p>the plan</p>");
+        m.attachments.push(crate::api::chats::Attachment {
+            content_type: Some("reference".into()),
+            name: Some("plan.pdf".into()),
+            content_url: Some("https://contoso.sharepoint.com/plan.pdf".into()),
+            ..Default::default()
+        });
+        let h = history(vec![m]);
+        let glow = HashMap::new();
+        let rendered = render(&view(&h, &glow, 60));
+        assert_eq!(
+            rendered.links.first().map(|(_, href)| href.as_str()),
+            Some("https://contoso.sharepoint.com/plan.pdf")
+        );
+        let rows = text(&rendered);
+        assert!(rows.join("\n").contains("plan.pdf"), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_card_without_a_url_is_not_a_link() {
+        let mut m = message("1", "Steven Baker", 7, "<p>hello</p>");
+        m.attachments.push(crate::api::chats::Attachment {
+            content_type: Some("application/vnd.microsoft.card.adaptive".into()),
+            ..Default::default()
+        });
+        let h = history(vec![m]);
+        let glow = HashMap::new();
+        let rendered = render(&view(&h, &glow, 60));
+        assert!(rendered.links.is_empty(), "{:?}", rendered.links);
     }
 
     #[test]

@@ -126,9 +126,28 @@ pub struct Attachment {
     pub content_type: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    /// Where the file itself is.
+    ///
+    /// Teams keeps the files in a chat in OneDrive or SharePoint, under
+    /// a folder called \"Microsoft Teams Chat Files\", and this is
+    /// where they live. It is a link a browser opens, because the
+    /// person's own session is what signs them in.
+    #[serde(default)]
+    pub content_url: Option<String>,
     /// For a quoted reply, a JSON document describing the quoted message.
     #[serde(default)]
     pub content: Option<String>,
+}
+
+impl Attachment {
+    /// Whether this attachment is a file, rather than a card, a tab or
+    /// a quoted reply.
+    pub fn is_file(&self) -> bool {
+        matches!(
+            self.content_type.as_deref(),
+            Some("reference") | Some("file")
+        )
+    }
 }
 
 /// An `@mention` inside a message body.
@@ -1159,6 +1178,32 @@ mod tests {
                 "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn a_file_says_where_it_lives() {
+        let json = r#"{
+            "id": "a-1",
+            "contentType": "reference",
+            "name": "plan.pdf",
+            "contentUrl": "https://contoso.sharepoint.com/personal/x/Documents/plan.pdf"
+        }"#;
+        let attachment: Attachment = serde_json::from_str(json).expect("the attachment parses");
+        assert!(attachment.is_file());
+        assert_eq!(
+            attachment.content_url.as_deref(),
+            Some("https://contoso.sharepoint.com/personal/x/Documents/plan.pdf")
+        );
+    }
+
+    #[test]
+    fn a_card_is_not_a_file() {
+        let attachment = Attachment {
+            content_type: Some("application/vnd.microsoft.card.adaptive".into()),
+            ..Attachment::default()
+        };
+        assert!(!attachment.is_file());
+        assert!(attachment.content_url.is_none());
     }
 
     #[test]

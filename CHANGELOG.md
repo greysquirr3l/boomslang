@@ -23,6 +23,11 @@ versions follow [semantic versioning](https://semver.org/).
   Terminal, Konsole and rxvt.
 - OSC 99, kitty's own protocol, for kitty and foot.
 - GNU screen gets the same passthrough wrapping tmux does.
+- The files in a message are links. Teams keeps the files in a chat in
+  OneDrive or SharePoint, under a folder called \"Microsoft Teams Chat
+  Files\", and Graph says where each one lives. The attachment is a
+  link: a click on it opens the file in a browser, where the person's
+  own session is what signs them in.
 
 ### Fixed
 
