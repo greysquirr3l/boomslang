@@ -81,14 +81,23 @@ fn conversation(now: DateTime<Utc>) -> Vec<ChatMessage> {
         mention_text: Some("Sam Rivera".into()),
         mentioned: Some(user(ME, "Sam Rivera")),
     }];
-    reply.attachments = vec![Attachment {
-        content_type: Some("messageReference".into()),
-        content: Some(
-            r#"{"messagePreview":"Do we have a rollback path if the migration stalls?","messageSender":{"user":{"displayName":"Ada Lovelace"}}}"#
-                .into(),
-        ),
-        ..Attachment::default()
-    }];
+    reply.attachments = vec![
+        Attachment {
+            content_type: Some("messageReference".into()),
+            content: Some(
+                r#"{"messagePreview":"Do we have a rollback path if the migration stalls?","messageSender":{"user":{"displayName":"Ada Lovelace"}}}"#
+                    .into(),
+            ),
+            ..Attachment::default()
+        },
+        // A file, with the link to where Teams keeps it.
+        Attachment {
+            content_type: Some("reference".into()),
+            name: Some("rollback-plan.md".into()),
+            content_url: Some("https://example.com/rollback-plan.md".into()),
+            ..Attachment::default()
+        },
+    ];
     let mut urgent = message("m9", ada, ago(3), "<p>Heads up: the <b>cert on the edge proxy</b> expires <i>tonight</i>.</p>");
     urgent.importance = Some("urgent".into());
     let mut call = ChatMessage {
