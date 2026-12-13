@@ -19,7 +19,12 @@ use crate::tui::fx;
 use crate::tui::ui::pane;
 
 /// The mark on a pinned chat's card.
-const PIN: &str = "📌";
+///
+/// An asterisk rather than a pin emoji. The emoji is two cells wide in
+/// most terminals and one in some, so the time beside it lands in a
+/// different place depending on the terminal, and it was the only
+/// colour in a list of grey names and grey times.
+const PIN: &str = "*";
 
 /// Pad `spans` with `style` out to `width` cells.
 fn fill(mut spans: Vec<Span<'static>>, width: usize, style: Style) -> Line<'static> {
@@ -493,6 +498,35 @@ mod tests {
             Some(SidebarHit::Section("Chats".to_string()))
         );
         assert_eq!(hit(&app, 9), None);
+    }
+
+    #[test]
+    fn a_pinned_chat_is_marked_in_ascii() {
+        let mut app = App::default();
+        app.set_chats(vec![chat("a"), chat("b")]);
+        app.pinned = vec!["a".to_string()];
+        let card = |app: &App, id: &str| -> String {
+            let chat = app.chats().iter().find(|c| c.id == id).unwrap();
+            name_line(
+                app,
+                chat,
+                Span::styled("▌", Style::default()),
+                Style::default(),
+                false,
+                40,
+                Utc::now(),
+            )
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect()
+        };
+        let pinned = card(&app, "a");
+        let plain = card(&app, "b");
+        assert!(pinned.contains('*'), "the pinned card reads {pinned:?}");
+        assert!(!plain.contains('*'), "the other card reads {plain:?}");
+        // One cell of plain text, not a two-cell emoji.
+        assert!(!pinned.contains('\u{1F4CC}'), "the card reads {pinned:?}");
     }
 
     #[test]
