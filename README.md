@@ -441,6 +441,7 @@ src/
   api/           Graph client: chats, presence, calls
   teams/         the client façade — the token clients and the API surface
   cache.rs       the local copy of chats and messages
+  notify.rs      notifications: the desktop's daemon, or the terminal
   tui/
     app.rs       state: selection, scroll, unread, toasts, outbox
     ui.rs        the frame: header, panes, status bar, modals
@@ -455,7 +456,13 @@ examples/
 assets/          the logo
 docs/            the screenshots the README shows
 tests/           integration tests
+CHANGELOG.md     what changed, and when
+SECURITY.md      how to report a vulnerability
 ```
+
+## Security
+
+Vulnerabilities are reported privately — see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
