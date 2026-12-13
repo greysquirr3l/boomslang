@@ -153,6 +153,19 @@ enum AppEvent {
     Image(String, Thumb, Option<String>),
     /// A picture could not be fetched.
     ImageFailed(String),
+    /// The service asked us to slow down.
+    ///
+    /// `after` is how long to wait before talking to it again, and
+    /// `chat_id` is the chat whose fetch was cut short, when there was
+    /// one.
+    Throttled {
+        /// How long the service asked us to wait.
+        after: Duration,
+        /// What the service said.
+        message: String,
+        /// The chat that was being fetched.
+        chat_id: Option<String>,
+    },
     Failed(String),
 }
 
@@ -449,9 +462,36 @@ struct Ctx {
 impl Ctx {
     /// Reload the chat list, when there is somewhere to reload it from.
     fn refresh(&self) {
+        self.refresh_with_presence(true);
+    }
+
+    /// Reload the chat list, and the presence of the people in it when
+    /// `presence` is true.
+    ///
+    /// Presence is the largest of the calls and the least important: it
+    /// paints the dots beside the names, and nobody reads them in a
+    /// window they are not looking at.
+    fn refresh_with_presence(&self, presence: bool) {
         if let Some(client) = &self.client {
-            spawn_refresh(client.clone(), self.tx.clone());
+            spawn_refresh(client.clone(), self.tx.clone(), presence);
         }
+    }
+
+    /// Refresh only the presence of the people in `ids`.
+    ///
+    /// This is the call worth making when the terminal comes back to
+    /// the front: the dots went stale while the window was in the
+    /// background, and the chat list did not.
+    fn refresh_presence(&self, ids: Vec<String>) {
+        let Some(client) = &self.client else {
+            return;
+        };
+        // Nothing is asked of the service while it is asking us to
+        // wait; the status bar is already counting down.
+        if client.throttled_until().is_some() {
+            return;
+        }
+        spawn_presence(client.clone(), self.tx.clone(), ids);
     }
 }
 
@@ -644,10 +684,17 @@ async fn event_loop(
         let frame = next_frame(&app);
         tokio::select! {
             Some(event) = key_rx.recv() => {
+                let focused_before = app.term_focused;
                 if let Some(action) = terminal_event(&mut app, event)
                     && let Err(err) = dispatch(action, ctx, &mut app)
                 {
                     app.fail(err.to_string());
+                }
+                // Coming back to the window, the presence dots went
+                // stale while it was in the background: fetch them
+                // now that someone might read them.
+                if !focused_before && app.term_focused {
+                    ctx.refresh_presence(presence_ids(app.chats()));
                 }
                 save_pins(&mut app, ctx.pins_path.as_deref());
                 save_sections(&mut app, ctx.sections_path.as_deref());
@@ -666,10 +713,7 @@ async fn event_loop(
             () = wait_until(frame) => {}
             _ = tick.tick() => {
                 if ctx.client.is_some() {
-                    ctx.refresh();
-                    if let Some(chat_id) = app.selected_chat_id() {
-                        request_latest(&mut app, ctx, chat_id);
-                    }
+                    poll_graph(&mut app, ctx);
                     save_cache(&mut app, ctx.cache_path.as_deref());
                 } else if let Some((chats, chat_id, page)) =
                     boomslang::tui::demo::incoming(&app, chatter)
@@ -1406,6 +1450,27 @@ fn refresh(app: &mut App, ctx: &Ctx) {
     }
 }
 
+/// The steady beat: fetch what is worth fetching, unless the service
+/// has asked us to wait.
+///
+/// Presence is left out while the terminal is in the background: it is
+/// the largest of the calls and the least worth the quota, and nobody
+/// reads green dots in a window they are not looking at.
+fn poll_graph(app: &mut App, ctx: &Ctx) {
+    let Some(client) = &ctx.client else {
+        return;
+    };
+    if let Some(until) = client.throttled_until() {
+        let left = until.saturating_duration_since(Instant::now());
+        app.status = format!("rate limited — trying again in {}", wait_text(left));
+        return;
+    }
+    ctx.refresh_with_presence(app.term_focused);
+    if let Some(chat_id) = app.selected_chat_id() {
+        request_latest(app, ctx, chat_id);
+    }
+}
+
 fn send(app: &mut App, ctx: &Ctx, text: String) {
     if app.is_new_chat() {
         send_new_chat(app, ctx, text);
@@ -1729,6 +1794,54 @@ fn describe(err: &boomslang::error::Error) -> String {
     }
 }
 
+/// The event a failed call turns into.
+fn failed(err: &boomslang::error::Error) -> AppEvent {
+    match throttled(err) {
+        Some(event) => event,
+        None => AppEvent::Failed(describe(err)),
+    }
+}
+
+/// The event a rate limit turns into.
+///
+/// A rate limit is not a failure but an instruction, and it carries
+/// how long to wait, so it is not dressed up as an error.
+fn throttled(err: &boomslang::error::Error) -> Option<AppEvent> {
+    match err {
+        boomslang::error::Error::Throttled { after, message } => Some(AppEvent::Throttled {
+            after: *after,
+            message: message.clone(),
+            chat_id: None,
+        }),
+        _ => None,
+    }
+}
+
+/// What to say when a call was told to wait.
+fn throttle_message(err: &boomslang::error::Error) -> Option<String> {
+    match err {
+        boomslang::error::Error::Throttled { after, message } => {
+            Some(format!("{message} — trying again in {}", wait_text(*after)))
+        }
+        _ => None,
+    }
+}
+
+/// How long a wait is, in the words a person would use.
+fn wait_text(after: Duration) -> String {
+    let secs = after.as_secs();
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let mins = secs / 60;
+    let rest = secs % 60;
+    if rest == 0 {
+        format!("{mins}m")
+    } else {
+        format!("{mins}m {rest}s")
+    }
+}
+
 /// The ids held for a chat.
 fn held_ids(app: &App, chat_id: &str) -> HashSet<String> {
     app.cache
@@ -1934,6 +2047,24 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.compose.set(&text);
             app.fail(reason);
         }
+        AppEvent::Throttled {
+            after,
+            message,
+            chat_id,
+        } => {
+            // The chat that was being fetched is free to be fetched
+            // again once the wait is over.
+            if let Some(chat_id) = chat_id {
+                app.loading.remove(&chat_id);
+            }
+            app.busy = false;
+            app.status = format!("rate limited — trying again in {}", wait_text(after));
+            app.toast(
+                ToastKind::Error,
+                "Rate limited",
+                format!("{message} — trying again in {}", wait_text(after)),
+            );
+        }
         AppEvent::Failed(message) => {
             app.busy = false;
             app.fail(message);
@@ -2041,27 +2172,73 @@ fn spawn_me(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>) {
     });
 }
 
-fn spawn_refresh(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>) {
+/// The ids of the people in `chats`, for the presence call.
+///
+/// getPresencesByUserId takes at most 650 ids per call.
+fn presence_ids(chats: &[Chat]) -> Vec<String> {
+    let mut ids: Vec<String> = chats
+        .iter()
+        .flat_map(|chat| chat.members.iter().filter_map(|m| m.user_id.clone()))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.truncate(650);
+    ids
+}
+
+/// Fetch the chat list, and the presence of the people in it when
+/// `presence` is true.
+fn spawn_refresh(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    presence: bool,
+) {
     tokio::spawn(async move {
         match client.chats().await {
             Ok(chats) => {
-                let mut ids: Vec<String> = chats
-                    .iter()
-                    .flat_map(|chat| chat.members.iter().filter_map(|m| m.user_id.clone()))
-                    .collect();
-                ids.sort();
-                ids.dedup();
-                // getPresencesByUserId takes at most 650 ids per call.
-                ids.truncate(650);
+                let ids = if presence {
+                    presence_ids(&chats)
+                } else {
+                    Vec::new()
+                };
                 drop(tx.send(AppEvent::Chats(chats)));
-                if !ids.is_empty()
-                    && let Ok(presences) = client.presences(&ids).await
-                {
-                    drop(tx.send(AppEvent::Presence(presences)));
+                if !ids.is_empty() {
+                    match client.presences(&ids).await {
+                        Ok(presences) => drop(tx.send(AppEvent::Presence(presences))),
+                        // A refusal to say who is online is not worth
+                        // a toast; a rate limit is, because it is
+                        // about every other call as well.
+                        Err(err) => {
+                            if let Some(event) = throttled(&err) {
+                                drop(tx.send(event));
+                            }
+                        }
+                    }
                 }
             }
             Err(err) => {
-                drop(tx.send(AppEvent::Failed(describe(&err))));
+                drop(tx.send(failed(&err)));
+            }
+        }
+    });
+}
+
+/// Fetch the presence of the people in `ids`, and nothing else.
+fn spawn_presence(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    ids: Vec<String>,
+) {
+    tokio::spawn(async move {
+        if ids.is_empty() {
+            return;
+        }
+        match client.presences(&ids).await {
+            Ok(presences) => drop(tx.send(AppEvent::Presence(presences))),
+            Err(err) => {
+                if let Some(event) = throttled(&err) {
+                    drop(tx.send(event));
+                }
             }
         }
     });
@@ -2080,10 +2257,22 @@ fn spawn_messages(
         };
         let event = match fetched {
             Ok(page) => AppEvent::Messages(chat_id, page),
-            Err(err) if channel.is_some() => {
-                AppEvent::MessagesFailed(chat_id, needs_scope(&err, "ChannelMessage.Read.All", true))
-            }
-            Err(err) => AppEvent::MessagesFailed(chat_id, describe(&err)),
+            Err(err) => match &err {
+                // The chat is free to be fetched again once the wait
+                // is over, so it is let go of here.
+                boomslang::error::Error::Throttled { after, message } => AppEvent::Throttled {
+                    after: *after,
+                    message: message.clone(),
+                    chat_id: Some(chat_id),
+                },
+                _ if channel.is_some() => {
+                    AppEvent::MessagesFailed(
+                        chat_id,
+                        needs_scope(&err, "ChannelMessage.Read.All", true),
+                    )
+                }
+                _ => AppEvent::MessagesFailed(chat_id, describe(&err)),
+            },
         };
         drop(tx.send(event));
     });
@@ -2104,7 +2293,10 @@ fn spawn_older(
         };
         let event = match fetched {
             Ok(page) => AppEvent::Older(chat_id, page),
-            Err(err) => AppEvent::OlderFailed(chat_id, describe(&err)),
+            Err(err) => AppEvent::OlderFailed(
+                chat_id,
+                throttle_message(&err).unwrap_or_else(|| describe(&err)),
+            ),
         };
         drop(tx.send(event));
     });
@@ -2114,11 +2306,14 @@ fn spawn_channels(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>)
     tokio::spawn(async move {
         let event = match client.channels().await {
             Ok(channels) => AppEvent::Channels(channels),
-            Err(err) => AppEvent::Failed(needs_scope(
-                &err,
-                "Team.ReadBasic.All and Channel.ReadBasic.All",
-                false,
-            )),
+            Err(err) => match throttled(&err) {
+                Some(event) => event,
+                None => AppEvent::Failed(needs_scope(
+                    &err,
+                    "Team.ReadBasic.All and Channel.ReadBasic.All",
+                    false,
+                )),
+            },
         };
         drop(tx.send(event));
     });
@@ -2135,7 +2330,11 @@ fn spawn_post(
     tokio::spawn(async move {
         let event = match client.post_to_channel(&channel, reply_to.as_deref(), &message).await {
             Ok(message) => AppEvent::Sent(outgoing, channel.channel_id, Box::new(message)),
-            Err(err) => AppEvent::SendFailed(outgoing, needs_scope(&err, "ChannelMessage.Send", false)),
+            Err(err) => AppEvent::SendFailed(
+                outgoing,
+                throttle_message(&err)
+                    .unwrap_or_else(|| needs_scope(&err, "ChannelMessage.Send", false)),
+            ),
         };
         drop(tx.send(event));
     });
@@ -2151,7 +2350,10 @@ fn spawn_send(
     tokio::spawn(async move {
         let event = match client.send_message(&chat_id, &message).await {
             Ok(message) => AppEvent::Sent(outgoing, chat_id, Box::new(message)),
-            Err(err) => AppEvent::SendFailed(outgoing, describe(&err)),
+            Err(err) => AppEvent::SendFailed(
+                outgoing,
+                throttle_message(&err).unwrap_or_else(|| describe(&err)),
+            ),
         };
         drop(tx.send(event));
     });
@@ -2346,6 +2548,79 @@ mod tests {
         app
     }
 
+
+    #[test]
+    fn a_wait_is_spelled_out_in_seconds_and_minutes() {
+        assert_eq!(wait_text(Duration::from_secs(5)), "5s");
+        assert_eq!(wait_text(Duration::from_secs(59)), "59s");
+        assert_eq!(wait_text(Duration::from_secs(60)), "1m");
+        assert_eq!(wait_text(Duration::from_secs(90)), "1m 30s");
+    }
+
+    #[test]
+    fn a_rate_limit_is_not_dressed_up_as_an_error() {
+        let err = boomslang::error::Error::Throttled {
+            after: Duration::from_secs(30),
+            message: "too many requests".into(),
+        };
+        assert!(matches!(throttled(&err), Some(AppEvent::Throttled { .. })));
+        assert!(matches!(failed(&err), AppEvent::Throttled { .. }));
+        let other = boomslang::error::Error::NotFound("x".into());
+        assert!(matches!(failed(&other), AppEvent::Failed(_)));
+    }
+
+    #[test]
+    fn a_rate_limit_counts_down_in_the_status_bar() {
+        let mut app = app_with_chats();
+        app.loading.insert("alpha".into());
+        apply_event(
+            &mut app,
+            AppEvent::Throttled {
+                after: Duration::from_secs(30),
+                message: "too many requests".into(),
+                chat_id: Some("alpha".into()),
+            },
+        );
+        assert!(app.status.contains("rate limited"), "{}", app.status);
+        assert!(app.status.contains("30s"), "{}", app.status);
+        // The chat is free to be fetched again once the wait is over.
+        assert!(!app.loading.contains("alpha"));
+    }
+
+    #[test]
+    fn the_presence_call_asks_for_each_person_once() {
+        let member = |id: &str| ChatMember {
+            id: None,
+            user_id: Some(id.into()),
+            display_name: None,
+            email: None,
+            tenant_id: None,
+        };
+        let chats = vec![Chat {
+            id: "alpha".into(),
+            members: vec![member("u2"), member("u1"), member("u2")],
+            ..Chat::default()
+        }];
+        assert_eq!(presence_ids(&chats), vec!["u1".to_string(), "u2".to_string()]);
+    }
+
+    #[test]
+    fn the_presence_call_never_asks_for_more_than_the_service_takes() {
+        let chats: Vec<Chat> = (0..700)
+            .map(|n| Chat {
+                id: format!("chat-{n}"),
+                members: vec![ChatMember {
+                    id: None,
+                    user_id: Some(format!("u{n}")),
+                    display_name: None,
+                    email: None,
+                    tenant_id: None,
+                }],
+                ..Chat::default()
+            })
+            .collect();
+        assert_eq!(presence_ids(&chats).len(), 650);
+    }
     #[test]
     fn the_new_command_starts_a_chat() {
         assert!(matches!(command_action("/new"), Action::NewChat));

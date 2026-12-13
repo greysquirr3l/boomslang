@@ -257,6 +257,25 @@ The client secret is only needed for the call paths, which use the
 client-credentials grant. It is wrapped so it never reaches a log line, but
 the config file is plain text — keep it out of version control.
 
+### Polling
+
+`poll_seconds` is how often the chat list is fetched — five seconds by
+default. The presence of everyone in it is fetched on the same beat, but
+only while the terminal is in the foreground: it is the largest of the
+calls and the least worth the quota, and nobody reads green dots in a
+window they are not looking at. Coming back to the window fetches them
+again.
+
+Graph does not like being asked too often. When it answers 429, the wait
+it asks for is honoured — and when it says nothing, a backoff of our own
+is used, five seconds doubling with every refusal in a row, up to five
+minutes. Nothing is asked of the service during the wait, and the status
+bar counts down to the moment it can be asked again.
+
+Two copies of boomslang fetch twice as often, and they share one session
+file, which Microsoft does not like: a refresh token is used once, so the
+second copy signs the first one out. One copy is the way.
+
 ### Notifications
 
 Two settings decide where a notification goes and how the terminal is

@@ -1,10 +1,19 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::BearerSource;
+use crate::auth::{BearerSource, lock_unpoisoned};
 use crate::error::{Error, Result};
+
+/// How long to wait after being told to slow down, when the service did
+/// not say how long.
+const BACKOFF_START: Duration = Duration::from_secs(5);
+
+/// The longest a backoff of our own grows to.
+const BACKOFF_MAX: Duration = Duration::from_secs(300);
 
 /// A thin Microsoft Graph REST client.
 ///
@@ -17,6 +26,21 @@ pub struct GraphClient {
     http: reqwest::Client,
     base: String,
     bearer: Arc<dyn BearerSource>,
+    /// When Graph last asked us to slow down, and for how long.
+    ///
+    /// Shared by every clone: the limit belongs to the application,
+    /// not to the client that happened to reach it.
+    throttle: Arc<Mutex<Throttle>>,
+}
+
+/// What we know about the rate limit.
+#[derive(Debug, Default)]
+struct Throttle {
+    /// Until when we may not talk to Graph.
+    until: Option<Instant>,
+    /// How many times in a row we have been told to slow down. A
+    /// request that goes through clears it.
+    strikes: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +70,7 @@ impl GraphClient {
             http,
             base: base.into().trim_end_matches('/').to_string(),
             bearer,
+            throttle: Arc::new(Mutex::new(Throttle::default())),
         })
     }
 
@@ -65,11 +90,80 @@ impl GraphClient {
         Ok(token.authorization_header())
     }
 
+    /// Whether Graph has asked us to slow down, and until when.
+    pub fn throttled_until(&self) -> Option<Instant> {
+        let throttle = lock_unpoisoned(&self.throttle);
+        throttle.until.filter(|at| *at > Instant::now())
+    }
+
+    /// Record that Graph has asked us to slow down, and say for how
+    /// long.
+    ///
+    /// The wait is the one Graph asked for, and at least a backoff of
+    /// our own: the service does not always say how long, and being
+    /// told twice in a row means it is worth waiting longer than it
+    /// said.
+    async fn note_throttle(&self, resp: reqwest::Response) -> Error {
+        let asked = retry_after(&resp);
+        let body = resp.text().await.unwrap_or_default();
+        let message = match serde_json::from_str::<GraphErrorEnvelope>(&body) {
+            Ok(env) => env.error.message,
+            Err(_) => body.chars().take(400).collect(),
+        };
+        let after = {
+            let mut throttle = lock_unpoisoned(&self.throttle);
+            throttle.strikes = throttle.strikes.saturating_add(1);
+            let after = wait_for(asked, throttle.strikes);
+            throttle.until = Some(Instant::now() + after);
+            after
+        };
+        Error::Throttled { after, message }
+    }
+
+    /// Note that a request went through, so that the next rate limit is
+    /// the first one again.
+    ///
+    /// A request that was already on its way when the limit was hit does
+    /// not cancel the wait. Only a request made after the window passed
+    /// means the service is happy again.
+    fn note_success(&self) {
+        let now = Instant::now();
+        let mut throttle = lock_unpoisoned(&self.throttle);
+        if throttle.until.is_some_and(|at| at > now) {
+            return;
+        }
+        throttle.strikes = 0;
+        throttle.until = None;
+    }
+
+    /// Refuse to send while the service has asked us to wait.
+    ///
+    /// The wait is ours to keep, not the caller's: a request that goes
+    /// out during the window spends quota that is already spent, and
+    /// makes the next answer another refusal.
+    fn hold(&self) -> Result<()> {
+        let now = Instant::now();
+        let throttle = lock_unpoisoned(&self.throttle);
+        match throttle.until {
+            Some(at) if at > now => Err(Error::Throttled {
+                after: at - now,
+                message: "the service asked us to slow down".to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// Turn a non-2xx response into the service's own error code.
-    async fn check(resp: reqwest::Response) -> Result<reqwest::Response> {
+    async fn check(&self, resp: reqwest::Response) -> Result<reqwest::Response> {
         let status = resp.status();
         if status.is_success() {
+            self.note_success();
             return Ok(resp);
+        }
+        // A rate limit is not a failure but an instruction, and it
+        // carries its own length of time.
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(self.note_throttle(resp).await);
         }
         let body = resp.text().await.unwrap_or_default();
         let (code, message) = match serde_json::from_str::<GraphErrorEnvelope>(&body) {
@@ -87,6 +181,7 @@ impl GraphClient {
     }
 
     pub async fn get<T: DeserializeOwned + Send>(&self, path: &str) -> Result<T> {
+        self.hold()?;
         let authorization = self.authorization().await?;
         let resp = self
             .http
@@ -95,7 +190,7 @@ impl GraphClient {
             .header("Accept", "application/json")
             .send()
             .await?;
-        let resp = Self::check(resp).await?;
+        let resp = self.check(resp).await?;
         let value = resp.json::<T>().await?;
         Ok(value)
     }
@@ -105,6 +200,7 @@ impl GraphClient {
     /// The url may be absolute, which is how the hosted content of a
     /// message is reached.
     pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        self.hold()?;
         let authorization = self.authorization().await?;
         let resp = self
             .http
@@ -112,7 +208,7 @@ impl GraphClient {
             .header(reqwest::header::AUTHORIZATION, authorization)
             .send()
             .await?;
-        let resp = Self::check(resp).await?;
+        let resp = self.check(resp).await?;
         Ok(resp.bytes().await?.into())
     }
 
@@ -121,6 +217,7 @@ impl GraphClient {
         path: &str,
         body: &B,
     ) -> Result<T> {
+        self.hold()?;
         let authorization = self.authorization().await?;
         let resp = self
             .http
@@ -130,7 +227,7 @@ impl GraphClient {
             .json(body)
             .send()
             .await?;
-        let resp = Self::check(resp).await?;
+        let resp = self.check(resp).await?;
         let value = resp.json::<T>().await?;
         Ok(value)
     }
@@ -142,6 +239,7 @@ impl GraphClient {
         path: &str,
         body: &B,
     ) -> Result<()> {
+        self.hold()?;
         let authorization = self.authorization().await?;
         let resp = self
             .http
@@ -150,11 +248,12 @@ impl GraphClient {
             .json(body)
             .send()
             .await?;
-        let _ = Self::check(resp).await?;
+        let _ = self.check(resp).await?;
         Ok(())
     }
 
     pub async fn post_empty<T: DeserializeOwned + Send>(&self, path: &str) -> Result<T> {
+        self.hold()?;
         let authorization = self.authorization().await?;
         let resp = self
             .http
@@ -163,12 +262,13 @@ impl GraphClient {
             .header("Accept", "application/json")
             .send()
             .await?;
-        let resp = Self::check(resp).await?;
+        let resp = self.check(resp).await?;
         let value = resp.json::<T>().await?;
         Ok(value)
     }
 
     pub async fn delete(&self, path: &str) -> Result<()> {
+        self.hold()?;
         let authorization = self.authorization().await?;
         let resp = self
             .http
@@ -176,9 +276,44 @@ impl GraphClient {
             .header(reqwest::header::AUTHORIZATION, authorization)
             .send()
             .await?;
-        let _ = Self::check(resp).await?;
+        let _ = self.check(resp).await?;
         Ok(())
     }
+}
+
+/// How long to wait after being told to slow down.
+///
+/// The service's own answer comes first; the backoff of our own is
+/// the floor, and grows with every rate limit in a row.
+fn wait_for(asked: Option<Duration>, strikes: u32) -> Duration {
+    let backoff = BACKOFF_START
+        .saturating_mul(2u32.saturating_pow(strikes.saturating_sub(1)))
+        .min(BACKOFF_MAX);
+    asked.unwrap_or(backoff).max(backoff)
+}
+
+/// How long the service asked us to wait, if it said.
+///
+/// The header is either a number of seconds or the moment the request
+/// may be made.
+fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
+    let value = resp.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    parse_retry_after(value)
+}
+
+/// How long the header says to wait, if it says anything at all.
+///
+/// The header is either a number of seconds or the moment the request
+/// may be made.
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    let at = at.with_timezone(&chrono::Utc);
+    // A moment already past means we may go now.
+    Some((at - chrono::Utc::now()).to_std().unwrap_or(Duration::ZERO))
 }
 
 impl std::fmt::Debug for GraphClient {
@@ -196,4 +331,64 @@ pub struct Page<T> {
     pub value: Vec<T>,
     #[serde(rename = "@odata.nextLink", default)]
     pub next_link: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retry_after_in_seconds_is_taken_as_it_is() {
+        assert_eq!(parse_retry_after("42"), Some(Duration::from_secs(42)));
+        assert_eq!(parse_retry_after("  7  "), Some(Duration::from_secs(7)));
+    }
+
+    #[test]
+    fn a_retry_after_may_be_a_moment() {
+        let at = chrono::Utc::now() + chrono::Duration::seconds(30);
+        let waited = parse_retry_after(&at.to_rfc2822()).expect("a date is a wait");
+        assert!(waited <= Duration::from_secs(30), "{waited:?}");
+        assert!(waited >= Duration::from_secs(25), "{waited:?}");
+    }
+
+    #[test]
+    fn a_retry_after_in_the_past_means_go_now() {
+        let at = chrono::Utc::now() - chrono::Duration::seconds(30);
+        assert_eq!(parse_retry_after(&at.to_rfc2822()), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn nonsense_in_a_retry_after_is_no_wait_at_all() {
+        assert_eq!(parse_retry_after("soon"), None);
+        assert_eq!(parse_retry_after(""), None);
+    }
+
+    #[test]
+    fn the_backoff_grows_with_every_strike() {
+        assert_eq!(wait_for(None, 1), Duration::from_secs(5));
+        assert_eq!(wait_for(None, 2), Duration::from_secs(10));
+        assert_eq!(wait_for(None, 3), Duration::from_secs(20));
+    }
+
+    #[test]
+    fn the_backoff_stops_growing_at_its_ceiling() {
+        assert_eq!(wait_for(None, 10), BACKOFF_MAX);
+        assert_eq!(wait_for(None, 40), BACKOFF_MAX);
+    }
+
+    #[test]
+    fn the_service_asking_longer_than_our_backoff_is_obeyed() {
+        assert_eq!(
+            wait_for(Some(Duration::from_secs(90)), 1),
+            Duration::from_secs(90)
+        );
+    }
+
+    #[test]
+    fn our_backoff_is_the_floor_when_the_service_asks_for_less() {
+        assert_eq!(
+            wait_for(Some(Duration::from_secs(1)), 4),
+            Duration::from_secs(40)
+        );
+    }
 }

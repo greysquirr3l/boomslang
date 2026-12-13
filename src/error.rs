@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use thiserror::Error;
 
 /// Every failure the client can produce, in one place.
@@ -26,6 +28,19 @@ pub enum Error {
         status: u16,
     },
 
+    /// The service asked us to slow down.
+    ///
+    /// This is not a failure but an instruction. The `after` is how
+    /// long to wait before talking to the service again, and asking
+    /// before then would only spend the quota that is left.
+    #[error("rate limited: {message}")]
+    Throttled {
+        /// How long to wait.
+        after: Duration,
+        /// What the service said.
+        message: String,
+    },
+
     #[error("not found: {0}")]
     NotFound(String),
 }
@@ -40,6 +55,7 @@ impl Error {
                 status,
             } => *status == 401 || *status == 403,
             Self::Auth(_) => true,
+            Self::Throttled { after: _, message: _ } => false,
             Self::Http(_)
             | Self::Json(_)
             | Self::Io(_)
@@ -50,3 +66,27 @@ impl Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rate_limit_is_not_a_licence_to_sign_in_again() {
+        let err = Error::Throttled {
+            after: Duration::from_secs(30),
+            message: "too many requests".into(),
+        };
+        assert!(!err.needs_reauth());
+    }
+
+    #[test]
+    fn a_refusal_still_is() {
+        let err = Error::Api {
+            code: "Forbidden".into(),
+            message: "Missing scope permissions on the request.".into(),
+            status: 403,
+        };
+        assert!(err.needs_reauth());
+    }
+}
