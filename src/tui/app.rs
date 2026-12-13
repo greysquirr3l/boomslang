@@ -13,6 +13,7 @@ use crate::api::chats::Chat;
 use crate::cache::{History, MessageCache};
 use crate::images;
 use crate::mentions::DraftMention;
+use crate::notify::Notifier;
 use crate::tui::fuzzy;
 use crate::tui::mentions::{Candidate, MentionPicker};
 use crate::tui::sidebar::SidebarHit;
@@ -244,8 +245,8 @@ pub struct App {
     pub image_failed: HashSet<String>,
     /// The chat and message count the pictures were last looked for in.
     pub image_scan: Option<(String, usize)>,
-    /// Whether to raise desktop notifications through the terminal.
-    pub notify: bool,
+    /// Where notifications go, and whether they are wanted at all.
+    pub notifier: Notifier,
     /// Whether a live chat list has arrived this session.
     pub live: bool,
     /// How pictures are drawn.
@@ -319,7 +320,7 @@ impl App {
             new_below: 0,
             last_sync: None,
             divider: None,
-            notify: true,
+            notifier: Notifier::default(),
             live: false,
         }
     }

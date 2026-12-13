@@ -20,6 +20,7 @@ pub mod error;
 pub mod images;
 pub mod listfile;
 pub mod mentions;
+pub mod notify;
 pub mod pins;
 pub mod sections;
 pub mod teams;
