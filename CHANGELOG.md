@@ -31,6 +31,11 @@ versions follow [semantic versioning](https://semver.org/).
   doubling with every refusal in a row, up to five minutes — is used
   when it says nothing. Nothing is asked of the service during the wait,
   and the status bar counts down to the moment it can be asked again.
+- The desktop daemon is asked only where there is one. The crate that
+  speaks to it offers the call on Unix but not on macOS, so the tree
+  did not build there. macOS has no freedesktop daemon to ask, so the
+  daemon path is compiled out of it and the terminal is the way out —
+  which is what the fallback already did when the daemon refused.
 
 ### Changed
 
