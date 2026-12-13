@@ -21,10 +21,6 @@ crossterm = "0.29.0"
 dirs = "7.0.0"
 # Pictures in messages, shrunk for the terminal.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-# The desktop's own notification daemon, over D-Bus. Pure Rust, so the
-# tree keeps its freedom from a C toolchain, and on tokio, which is
-# already here.
-notify-rust = { version = "4.19.0", default-features = false, features = ["z-with-tokio"] }
 rand = "0.9.5"
 ratatui = "0.30.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2", "charset", "stream", "form", "query"] }
@@ -37,3 +33,13 @@ toml = "1.2.3"
 tracing = "0.1.44"
 unicode-width = "0.2.3"
 url = "2.5.4"
+
+# The desktop's own notification daemon, over D-Bus. Pure Rust, so the
+# tree keeps its freedom from a C toolchain, and on tokio, which is
+# already here.
+#
+# The daemon is the freedesktop one, and the crate offers the call only
+# where there is a freedesktop desktop to ask. macOS has no such
+# daemon: the terminal is the way out there.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify-rust = { version = "4.19.0", default-features = false, features = ["z-with-tokio"] }
