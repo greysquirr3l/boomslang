@@ -297,7 +297,11 @@ fn wait_for(asked: Option<Duration>, strikes: u32) -> Duration {
 /// The header is either a number of seconds or the moment the request
 /// may be made.
 fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
-    let value = resp.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let value = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?;
     parse_retry_after(value)
 }
 
@@ -335,6 +339,8 @@ pub struct Page<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -390,5 +396,127 @@ mod tests {
             wait_for(Some(Duration::from_secs(1)), 4),
             Duration::from_secs(40)
         );
+    }
+
+    /// A bearer that always answers, for the test server to be asked
+    /// by.
+    struct Always;
+
+    impl crate::auth::BearerSource for Always {
+        fn bearer(&self) -> crate::auth::CredentialFuture<'_> {
+            Box::pin(async move {
+                Ok(crate::auth::AccessToken::new(
+                    crate::auth::Redacted::new("token".to_string()),
+                    crate::auth::Audience::parse("https://graph.microsoft.com")?,
+                    chrono::Utc::now(),
+                ))
+            })
+        }
+    }
+
+    /// Runs a future to its end, on a runtime of its own.
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(future)
+    }
+
+    /// A server on the loopback that answers every request with the
+    /// given headers and body, and counts what it was asked.
+    fn answering(hits: Arc<AtomicUsize>, headers: &str, body: &str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port to bind");
+        let port = listener.local_addr().expect("an address").port();
+        let headers = headers.to_string();
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                hits.fetch_add(1, Ordering::Relaxed);
+                // Read the request, so the client is not left waiting
+                // for the rest of it.
+                let mut buf = [0_u8; 2048];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                let response = format!(
+                    "{headers}\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                let _ = std::io::Write::flush(&mut stream);
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn a_rate_limit_is_kept_and_nothing_is_asked_again() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base = answering(
+            hits.clone(),
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7",
+            r#"{"error":{"code":"activityLimitReached","message":"Client application has been throttled"}}"#,
+        );
+        let client = GraphClient::new(base, Arc::new(Always)).expect("a client");
+
+        // The first request is refused, and the refusal carries the
+        // wait the service asked for.
+        let err = block_on(client.get::<serde_json::Value>("/chats"))
+            .expect_err("a rate limit is not a value");
+        let Error::Throttled { after, message } = err else {
+            panic!("expected a rate limit");
+        };
+        assert_eq!(after, Duration::from_secs(7), "{message}");
+        assert!(client.throttled_until().is_some());
+
+        // Nothing is asked of the service during the wait.
+        let err =
+            block_on(client.get::<serde_json::Value>("/chats")).expect_err("the client waits");
+        assert!(matches!(err, Error::Throttled { .. }), "{err:?}");
+        assert_eq!(
+            hits.load(Ordering::Relaxed),
+            1,
+            "the second request never left"
+        );
+    }
+
+    #[test]
+    fn a_request_already_on_its_way_does_not_cancel_the_wait() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base = answering(
+            hits.clone(),
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7",
+            r#"{"error":{"code":"activityLimitReached","message":"throttled"}}"#,
+        );
+        let client = GraphClient::new(base, Arc::new(Always)).expect("a client");
+        let _ = block_on(client.get::<serde_json::Value>("/chats"));
+        assert!(client.throttled_until().is_some());
+
+        // A response that was already on its way when the limit was
+        // hit does not shorten the wait.
+        client.note_success();
+        assert!(client.throttled_until().is_some());
+    }
+
+    #[test]
+    fn a_request_that_goes_through_after_the_wait_starts_the_count_again() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base = answering(
+            hits.clone(),
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7",
+            r#"{"error":{"code":"activityLimitReached","message":"throttled"}}"#,
+        );
+        let client = GraphClient::new(base, Arc::new(Always)).expect("a client");
+        let _ = block_on(client.get::<serde_json::Value>("/chats"));
+        assert!(client.throttled_until().is_some());
+
+        // Once the wait is over, a request that goes through means
+        // the service is happy again.
+        {
+            let mut throttle = lock_unpoisoned(&client.throttle);
+            throttle.until = Some(Instant::now() - Duration::from_secs(1));
+        }
+        client.note_success();
+        assert!(client.throttled_until().is_none());
     }
 }
