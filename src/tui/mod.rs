@@ -13,6 +13,7 @@ pub mod fuzzy;
 pub mod fx;
 pub mod messages;
 pub mod mentions;
+pub mod reactions;
 pub mod sidebar;
 pub mod theme;
 pub mod ui;

@@ -16,7 +16,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::chats::{Chat, ChatMessage, MessagePage};
+use crate::api::chats::{Chat, ChatMessage, IdentitySet, MessagePage, Reaction, User};
 use crate::config::restrict_permissions;
 use crate::error::Result;
 
@@ -134,6 +134,79 @@ impl MessageCache {
 
     pub fn history(&self, chat_id: &str) -> Option<&History> {
         self.histories.get(chat_id)
+    }
+
+    /// Find a message in a chat, or in one of its threads.
+    ///
+    /// A channel keeps its replies inside the post they answer, so a
+    /// reply is found by looking inside the posts as well.
+    fn message_mut(&mut self, chat_id: &str, message_id: &str) -> Option<&mut ChatMessage> {
+        let history = self.histories.get_mut(chat_id)?;
+        let index = history
+            .messages
+            .iter()
+            .position(|message| message.id == message_id);
+        if let Some(index) = index {
+            return history.messages.get_mut(index);
+        }
+        history
+            .messages
+            .iter_mut()
+            .find_map(|post| post.replies.iter_mut().find(|reply| reply.id == message_id))
+    }
+
+    /// Leave a reaction on a message, or take it back.
+    ///
+    /// The reaction is the character Graph wants, and it is left by
+    /// the signed-in person, so the chip on the message says whose it
+    /// is.
+    pub fn set_reaction(
+        &mut self,
+        chat_id: &str,
+        message_id: &str,
+        reaction: &str,
+        me: &str,
+        leave: bool,
+    ) -> bool {
+        let Some(message) = self.message_mut(chat_id, message_id) else {
+            return false;
+        };
+        let mine = message.has_reaction(me, reaction);
+        match (leave, mine) {
+            (true, false) => {
+                message.reactions.push(Reaction {
+                    reaction_type: Some(reaction.to_string()),
+                    user: Some(IdentitySet {
+                        user: Some(User {
+                            id: Some(me.to_string()),
+                            display_name: None,
+                            principal_name: None,
+                        }),
+                    }),
+                });
+            }
+            (false, true) => {
+                message.reactions.retain(|held| !held.is_mine(me, reaction));
+            }
+            _ => return false,
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Mark a message as deleted, the way Graph does: the body goes,
+    /// and what is left says the message is gone.
+    pub fn delete_message(&mut self, chat_id: &str, message_id: &str) -> bool {
+        let Some(message) = self.message_mut(chat_id, message_id) else {
+            return false;
+        };
+        if message.deleted_at.is_some() {
+            return false;
+        }
+        message.deleted_at = Some(Timestamp::now());
+        message.body = None;
+        self.dirty = true;
+        true
     }
 
     /// Record who is signed in. A cache that belongs to somebody else is

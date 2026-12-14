@@ -43,8 +43,10 @@ use boomslang::notify::{Channel, Notifier, Protocol};
 use boomslang::teams::TeamsClient;
 use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
 use boomslang::tui::mentions::{Candidate, MentionAction, MentionPicker};
+use boomslang::tui::reactions::{ReactionAction, ReactionPicker};
 use boomslang::tui::sidebar::SidebarHit;
 use boomslang::tui::theme;
+use cornichon::domain::text::truncate;
 use cornichon::{ColorDepth, Density, EditorAction, MONO, Motion, ToastKind};
 
 #[derive(Parser, Debug)]
@@ -208,6 +210,10 @@ enum AppEvent {
     HideFailed(String, bool, String),
     /// The signed-in person is no longer in this chat.
     Left(String),
+    /// A reaction was left on a message, or taken back.
+    Reacted(String, String, String, bool),
+    /// A message was deleted.
+    Deleted(String, String),
     /// A chat was made, and the first message is in it.
     ChatCreated(Box<Chat>, Box<ChatMessage>),
     /// The chat could not be made, or its first message could not be
@@ -274,6 +280,10 @@ enum Action {
     Leave(String),
     /// Start a chat that does not exist yet.
     NewChat,
+    /// React to the message under the cursor, with this reaction.
+    React(String),
+    /// Delete the message under the cursor; already confirmed.
+    Delete(String, String),
     Quit,
 }
 
@@ -1346,6 +1356,25 @@ fn handle_mention_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     }
 }
 
+/// Keys while the reaction picker is open: pick one, or give up.
+fn handle_reaction_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    let action = match &mut app.overlay {
+        Overlay::Reactions(picker) => picker.update(key),
+        _ => ReactionAction::None,
+    };
+    match action {
+        ReactionAction::Picked(reaction) => {
+            app.overlay = Overlay::None;
+            Some(Action::React(reaction))
+        }
+        ReactionAction::Cancelled => {
+            app.overlay = Overlay::None;
+            None
+        }
+        ReactionAction::None => None,
+    }
+}
+
 /// Keys while a modal is open: the confirmation, or a menu.
 fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     if let Overlay::Confirm(confirm) = &app.overlay {
@@ -1355,6 +1384,10 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
                 app.overlay = Overlay::None;
                 match then {
                     Confirmed::Leave(chat_id) => Some(Action::Leave(chat_id)),
+                    Confirmed::Delete {
+                        chat_id,
+                        message_id,
+                    } => Some(Action::Delete(chat_id, message_id)),
                 }
             }
             KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
@@ -1366,6 +1399,9 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     }
     if matches!(app.overlay, Overlay::Mentions(_)) {
         return handle_mention_key(app, key);
+    }
+    if matches!(app.overlay, Overlay::Reactions(_)) {
+        return handle_reaction_key(app, key);
     }
     let palette = matches!(app.overlay, Overlay::Commands(_));
     let Some(cornichon::domain::MenuAction::Selected(item)) = app.handle_overlay_key(key) else {
@@ -1426,6 +1462,7 @@ fn handle_global_key(app: &mut App, key: KeyEvent) -> ControlFlow<Option<Action>
 /// Keys in the chat list and the message pane.
 fn handle_pane_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     let in_chats = app.focus == Focus::Chats;
+    let in_messages = app.focus == Focus::Messages;
     let in_channel = app.selected_chat().is_some_and(Chat::is_channel);
     match key.code {
         KeyCode::Char('q') => Some(Action::Quit),
@@ -1455,6 +1492,18 @@ fn handle_pane_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('z') => Some(Action::Density),
         KeyCode::Char('o') => Some(Action::OpenLink),
         KeyCode::Char('m') => Some(Action::ToggleMouse),
+        KeyCode::Char('e') if in_messages => {
+            open_reactions(app);
+            None
+        }
+        KeyCode::Char('d') if in_messages => {
+            ask_delete(app);
+            None
+        }
+        KeyCode::Char('y') if in_messages => {
+            quote_focused(app);
+            None
+        }
         KeyCode::Char('i') | KeyCode::Enter => {
             app.focus = Focus::Compose;
             None
@@ -1491,16 +1540,10 @@ fn handle_pane_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         KeyCode::End | KeyCode::Char('G') if in_chats => {
             app.select_last().then_some(Action::SelectionMoved)
         }
-        KeyCode::Up | KeyCode::Char('k') => scroll_up(app, 1),
-        KeyCode::Down | KeyCode::Char('j') => {
-            app.scroll_down(1);
-            None
-        }
-        KeyCode::Home | KeyCode::Char('g') => scroll_up(app, usize::MAX),
-        KeyCode::End | KeyCode::Char('G') => {
-            app.scroll_to_latest();
-            None
-        }
+        KeyCode::Up | KeyCode::Char('k') => move_focus(app, -1),
+        KeyCode::Down | KeyCode::Char('j') => move_focus(app, 1),
+        KeyCode::Home | KeyCode::Char('g') => focus_edge(app, false),
+        KeyCode::End | KeyCode::Char('G') => focus_edge(app, true),
         _ => None,
     }
 }
@@ -1570,6 +1613,8 @@ fn handle_compose_key(app: &mut App, key: KeyEvent) -> Option<Action> {
             if app.is_new_chat() {
                 app.cancel_new_chat();
             }
+            // The reply is not quoting anything any more.
+            app.quote = None;
             app.focus = Focus::Chats;
             None
         }
@@ -1723,6 +1768,8 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
         }
         Action::OpenLink => open_link(app),
         Action::ToggleMouse => toggle_mouse(app),
+        Action::React(reaction) => react(app, ctx, &reaction),
+        Action::Delete(chat_id, message_id) => delete_message(app, ctx, chat_id, message_id),
     }
     Ok(())
 }
@@ -1898,7 +1945,10 @@ fn send(app: &mut App, ctx: &Ctx, text: String) {
         app.fail("select a chat first");
         return;
     };
-    let id = app.enqueue(chat_id.clone(), text.clone());
+    // A reply that quotes a message goes out as a quote, so that Teams
+    // shows what it answers.
+    let quote = app.quote.take();
+    let id = app.enqueue_quoting(chat_id.clone(), text.clone(), quote.clone());
     let channel = channel_of(app, &chat_id);
     // In a channel, a picked thread gets the reply; otherwise a new post.
     let reply_to = channel.as_ref().and_then(|_| app.selected_thread.clone());
@@ -1910,7 +1960,15 @@ fn send(app: &mut App, ctx: &Ctx, text: String) {
         (Some(client), Some(channel)) => {
             spawn_post(client.clone(), ctx.tx.clone(), id, channel, reply_to, message);
         }
-        (Some(client), None) => spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, message),
+        (Some(client), None) => match quote {
+            // The quote endpoint takes the body on its own, so a quoted
+            // reply goes out as plain text.
+            Some(quoted) => {
+                let plain = boomslang::mentions::compose(&text, &[]);
+                spawn_reply_with_quote(client.clone(), ctx.tx.clone(), id, chat_id, quoted, plain);
+            }
+            None => spawn_send(client.clone(), ctx.tx.clone(), id, chat_id, message),
+        },
         (None, _) => {
             // The demo "sends" after a believable pause.
             let tx = ctx.tx.clone();
@@ -2124,6 +2182,179 @@ fn ask_leave(app: &mut App) {
     );
 }
 
+/// Whether the keys that act on a message can work on the open chat.
+///
+/// A channel keeps its messages and its endpoints of its own, and the
+/// write verbs here are for chats.
+fn message_keys_work(app: &mut App) -> bool {
+    let Some(chat) = app.selected_chat().cloned() else {
+        app.fail("select a chat first");
+        return false;
+    };
+    if chat.is_channel() {
+        app.toast(
+            ToastKind::Info,
+            "Not in a chat",
+            "this works in a chat, not in a channel",
+        );
+        return false;
+    }
+    true
+}
+
+/// Offer the reactions for the message under the cursor.
+fn open_reactions(app: &mut App) {
+    if !message_keys_work(app) {
+        return;
+    }
+    if app.focused_message().is_none() {
+        app.toast(
+            ToastKind::Info,
+            "No message",
+            "there is nothing under the cursor",
+        );
+        return;
+    }
+    app.overlay = Overlay::Reactions(ReactionPicker::new());
+    app.cue(Cue::Overlay);
+}
+
+/// Ask before deleting the message under the cursor.
+fn ask_delete(app: &mut App) {
+    if !message_keys_work(app) {
+        return;
+    }
+    let Some(message) = app.focused_message().cloned() else {
+        app.toast(
+            ToastKind::Info,
+            "No message",
+            "there is nothing under the cursor",
+        );
+        return;
+    };
+    let Some(me) = app.me.as_deref() else {
+        app.fail("nobody is signed in");
+        return;
+    };
+    if message.author_id() != Some(me) {
+        app.toast(
+            ToastKind::Info,
+            "Not your message",
+            "only a message of your own can be deleted",
+        );
+        return;
+    }
+    let Some(chat_id) = app.selected_chat_id() else {
+        return;
+    };
+    let preview = message.text().replace('\n', " ");
+    open_overlay(
+        app,
+        Overlay::Confirm(Confirm {
+            title: "Delete this message?".to_string(),
+            detail: format!(
+                "“{}” will go. Teams keeps it for a while, so it can be brought back.",
+                truncate(&preview, 60)
+            ),
+            then: Confirmed::Delete {
+                chat_id,
+                message_id: message.id.clone(),
+            },
+        }),
+    );
+}
+
+/// Answer the message under the cursor.
+fn quote_focused(app: &mut App) {
+    if !message_keys_work(app) {
+        return;
+    }
+    let Some(message) = app.focused_message().cloned() else {
+        app.toast(
+            ToastKind::Info,
+            "No message",
+            "there is nothing under the cursor",
+        );
+        return;
+    };
+    app.quote = Some(message.id.clone());
+    app.focus = Focus::Compose;
+}
+
+/// Move the cursor over the messages, asking for more history when it
+/// reaches the oldest one held.
+fn move_focus(app: &mut App, step: isize) -> Option<Action> {
+    app.focus_step(step);
+    older_wanted(app, step < 0)
+}
+
+/// Put the cursor on the oldest or the newest message.
+fn focus_edge(app: &mut App, newest: bool) -> Option<Action> {
+    app.focus_edge(newest);
+    older_wanted(app, !newest)
+}
+
+/// Whether more history should be fetched: the cursor is on the
+/// oldest message held, and there is more behind it.
+fn older_wanted(app: &App, backwards: bool) -> Option<Action> {
+    if backwards && app.at_oldest_message() {
+        return Some(Action::LoadOlder);
+    }
+    None
+}
+
+/// React to the message under the cursor.
+///
+/// A reaction the signed-in person has already left is taken back, so
+/// the same key does both.
+fn react(app: &mut App, ctx: &Ctx, reaction: &str) {
+    let Some(chat_id) = app.selected_chat_id() else {
+        app.fail("select a chat first");
+        return;
+    };
+    let Some(message) = app.focused_message().cloned() else {
+        app.toast(
+            ToastKind::Info,
+            "No message",
+            "there is nothing under the cursor",
+        );
+        return;
+    };
+    let Some(me) = app.me.clone() else {
+        app.fail("nobody is signed in");
+        return;
+    };
+    let leave = !message.has_reaction(&me, reaction);
+    let Some(client) = &ctx.client else {
+        // The demo keeps the reaction to itself.
+        app.cache
+            .set_reaction(&chat_id, &message.id, reaction, &me, leave);
+        return;
+    };
+    spawn_react(
+        client.clone(),
+        ctx.tx.clone(),
+        chat_id,
+        message.id,
+        reaction.to_string(),
+        leave,
+    );
+}
+
+/// Delete a message of the signed-in person's own.
+fn delete_message(app: &mut App, ctx: &Ctx, chat_id: String, message_id: String) {
+    let Some(me) = app.me.clone() else {
+        app.fail("nobody is signed in");
+        return;
+    };
+    let Some(client) = &ctx.client else {
+        // The demo deletes it here and now.
+        app.cache.delete_message(&chat_id, &message_id);
+        app.focus_step(1);
+        return;
+    };
+    spawn_delete(client.clone(), ctx.tx.clone(), me, chat_id, message_id);
+}
 fn leave(app: &mut App, ctx: &Ctx, chat_id: String) {
     let membership = app
         .chats()
@@ -2439,6 +2670,7 @@ fn apply_event(app: &mut App, event: AppEvent) {
             {
                 // Give the words back rather than lose them.
                 app.compose.set(&lost.text);
+                app.quote = lost.quote;
             }
             app.fail(format!("not sent: {message}"));
         }
@@ -2464,6 +2696,17 @@ fn apply_event(app: &mut App, event: AppEvent) {
         AppEvent::HideFailed(chat_id, hidden, message) => {
             app.set_hidden(&chat_id, !hidden);
             app.fail(message);
+        }
+        AppEvent::Reacted(chat_id, message_id, reaction, leave) => {
+            if let Some(me) = app.me.clone() {
+                app.cache
+                    .set_reaction(&chat_id, &message_id, &reaction, &me, leave);
+            }
+        }
+        AppEvent::Deleted(chat_id, message_id) => {
+            app.cache.delete_message(&chat_id, &message_id);
+            // The cursor moves on to the next message.
+            app.focus_step(1);
         }
         AppEvent::Left(chat_id) => {
             let label = app
@@ -2640,6 +2883,12 @@ fn request_avatars(app: &mut App, ctx: &Ctx) {
     let Some(client) = ctx.client.clone() else {
         return;
     };
+    // The picture of another person needs a permission an
+    // administrator has to grant, so they are only looked for when
+    // the token says the permission is there.
+    if !client.has_scope("ProfilePhoto.Read.All") {
+        return;
+    }
     let Some(chat_id) = app.selected_chat_id() else {
         return;
     };
@@ -2942,6 +3191,71 @@ fn spawn_send(
     });
 }
 
+/// Send a reply that quotes another message.
+fn spawn_reply_with_quote(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    outgoing: u64,
+    chat_id: String,
+    quoted: String,
+    message: OutgoingMessage,
+) {
+    tokio::spawn(async move {
+        let event = match client
+            .reply_with_quote(&chat_id, &[quoted], &message.body)
+            .await
+        {
+            Ok(message) => AppEvent::Sent(outgoing, chat_id, Box::new(message)),
+            Err(err) => AppEvent::SendFailed(
+                outgoing,
+                throttle_message(&err).unwrap_or_else(|| describe(&err)),
+            ),
+        };
+        drop(tx.send(event));
+    });
+}
+
+/// React to a message, or take the reaction back.
+fn spawn_react(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    chat_id: String,
+    message_id: String,
+    reaction: String,
+    leave: bool,
+) {
+    tokio::spawn(async move {
+        let result = if leave {
+            client.set_reaction(&chat_id, &message_id, &reaction).await
+        } else {
+            client
+                .unset_reaction(&chat_id, &message_id, &reaction)
+                .await
+        };
+        let event = match result {
+            Ok(()) => AppEvent::Reacted(chat_id, message_id, reaction, leave),
+            Err(err) => AppEvent::Failed(needs_scope(&err, "ChatMessage.Send", false)),
+        };
+        drop(tx.send(event));
+    });
+}
+
+/// Delete a message of the signed-in person's own.
+fn spawn_delete(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    user_id: String,
+    chat_id: String,
+    message_id: String,
+) {
+    tokio::spawn(async move {
+        let event = match client.delete_message(&user_id, &chat_id, &message_id).await {
+            Ok(()) => AppEvent::Deleted(chat_id, message_id),
+            Err(err) => AppEvent::Failed(needs_scope(&err, "Chat.ReadWrite", false)),
+        };
+        drop(tx.send(event));
+    });
+}
 fn spawn_hide(
     client: Arc<TeamsClient>,
     tx: mpsc::UnboundedSender<AppEvent>,
@@ -3746,6 +4060,119 @@ mod tests {
         assert!(!app.mouse);
         toggle_mouse(&mut app);
         assert!(app.mouse);
+    }
+
+    /// The value inside, or the end of the test.
+    fn or_die<T, E: std::fmt::Debug>(result: Result<T, E>, message: &str) -> T {
+        match result {
+            Ok(value) => value,
+            Err(err) => unreachable!("{message}: {err:?}"),
+        }
+    }
+
+    /// Draw the app, so that the pane knows where its messages are.
+    fn draw(app: &mut App) {
+        let backend = ratatui::backend::TestBackend::new(90, 30);
+        let mut terminal = or_die(ratatui::Terminal::new(backend), "a terminal");
+        let _frame = or_die(
+            terminal.draw(|f| boomslang::tui::ui::draw(f, app)),
+            "a frame",
+        );
+    }
+
+    /// The demo workspace with the message pane drawn.
+    fn drawn() -> App {
+        let mut app = boomslang::tui::demo::workspace();
+        draw(&mut app);
+        app
+    }
+
+    /// A context with no account behind it, as the demo has.
+    fn demo_ctx() -> Ctx {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        Ctx {
+            client: None,
+            tx,
+            cache_path: None,
+            pins_path: None,
+            sections_path: None,
+            sync_read_state: false,
+            delta_messages: false,
+            avatars: false,
+        }
+    }
+
+    #[test]
+    fn the_cursor_walks_over_the_conversation() {
+        let mut app = drawn();
+        let newest = app.focused.clone();
+        assert!(newest.is_some(), "nothing under the cursor");
+        handle_key(&mut app, key(KeyCode::Up));
+        assert_ne!(app.focused, newest);
+        handle_key(&mut app, key(KeyCode::Down));
+        assert_eq!(app.focused, newest);
+    }
+
+    #[test]
+    fn the_e_key_offers_the_reactions() {
+        let mut app = drawn();
+        handle_key(&mut app, key(KeyCode::Char('e')));
+        assert!(matches!(app.overlay, Overlay::Reactions(_)));
+        let action = handle_key(&mut app, key(KeyCode::Char('1')));
+        let Some(Action::React(reaction)) = action else {
+            unreachable!("a reaction");
+        };
+        assert_eq!(reaction, "👍");
+    }
+
+    #[test]
+    fn a_reaction_in_the_demo_stays_in_the_cache() {
+        let mut app = drawn();
+        let ctx = demo_ctx();
+        handle_key(&mut app, key(KeyCode::Char('e')));
+        let Some(action) = handle_key(&mut app, key(KeyCode::Char('1'))) else {
+            unreachable!("an action");
+        };
+        let _ = dispatch(action, &ctx, &mut app);
+        let me = app.me.clone().unwrap_or_default();
+        let Some(message) = app.focused_message().cloned() else {
+            unreachable!("a message");
+        };
+        assert!(message.has_reaction(&me, "👍"));
+    }
+
+    #[test]
+    fn the_d_key_asks_before_deleting() {
+        let mut app = drawn();
+        // Somebody else's message cannot be deleted.
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        assert!(matches!(app.overlay, Overlay::None));
+        // One of mine can.
+        let mut steps = 0;
+        while steps < 10
+            && app
+                .focused_message()
+                .is_some_and(|message| message.author_id() != app.me.as_deref())
+        {
+            handle_key(&mut app, key(KeyCode::Up));
+            steps += 1;
+        }
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        assert!(matches!(app.overlay, Overlay::Confirm(_)));
+        let action = handle_key(&mut app, key(KeyCode::Char('y')));
+        assert!(matches!(action, Some(Action::Delete(_, _))), "{action:?}");
+    }
+
+    #[test]
+    fn the_y_key_quotes_the_message_under_the_cursor() {
+        let mut app = drawn();
+        handle_key(&mut app, key(KeyCode::Char('y')));
+        assert_eq!(app.focus, Focus::Compose);
+        assert!(app.quote.is_some());
+        // Esc lets go of the quote.
+        handle_key(&mut app, key(KeyCode::Esc));
+        assert!(app.quote.is_none());
+        assert_eq!(app.focus, Focus::Chats);
     }
 
     #[test]
