@@ -432,7 +432,7 @@ mod tests {
 
     use super::*;
 
-    use crate::testkit::OrDie;
+    use crate::testkit::{OrDie, read_request};
 
     /// The moment as an HTTP date, which is what the header carries.
     fn http_date(at: &jiff::Timestamp) -> String {
@@ -531,17 +531,26 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
-                hits.fetch_add(1, Ordering::Relaxed);
-                // Read the request, so the client is not left waiting
-                // for the rest of it.
-                let mut buf = [0_u8; 2048];
-                let _ = std::io::Read::read(&mut stream, &mut buf);
-                let response = format!(
-                    "{headers}\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
-                let _ = std::io::Write::flush(&mut stream);
+                // Every connection is served on a thread of its own,
+                // and the requests on it are answered one after
+                // another until the client closes it. The client keeps
+                // the connection and asks again on it, so answering
+                // one request and closing races with the next one,
+                // which the client has already sent.
+                let hits = hits.clone();
+                let headers = headers.clone();
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    while read_request(&mut stream).is_some() {
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        let response = format!(
+                            "{headers}\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                        let _ = std::io::Write::flush(&mut stream);
+                    }
+                });
             }
         });
         format!("http://127.0.0.1:{port}")

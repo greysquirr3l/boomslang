@@ -1217,7 +1217,7 @@ mod tests {
     use super::*;
 
     use crate::auth::lock_unpoisoned;
-    use crate::testkit::{Always, OrDie, block_on, first_request, recording, whole};
+    use crate::testkit::{Always, OrDie, block_on, first_request, read_request, recording};
 
     fn message(content: &str, content_type: &str) -> ChatMessage {
         ChatMessage {
@@ -1625,38 +1625,41 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
-                let mut request = Vec::new();
-                let mut chunk = [0_u8; 1024];
-                while !whole(&request) {
-                    let read = std::io::Read::read(&mut stream, &mut chunk).unwrap_or(0);
-                    let Some(piece) = chunk.get(..read) else {
-                        break;
-                    };
-                    if read == 0 {
-                        break;
+                // Every connection is served on a thread of its own,
+                // and the requests on it are answered one after
+                // another until the client closes it. The client keeps
+                // the connection and asks again on it, so answering
+                // one request and closing races with the next one,
+                // which the client has already sent.
+                let sink = sink.clone();
+                let host = host.clone();
+                std::thread::spawn(move || {
+                    while let Some(request) = read_request(&mut stream) {
+                        let seen = {
+                            let mut sink = lock_unpoisoned(&sink);
+                            let seen = sink.len();
+                            sink.push(request);
+                            seen
+                        };
+                        let body = if seen == 0 {
+                            // The first page of the round: there is more of it.
+                            format!(
+                                r#"{{"@odata.nextLink":"{host}/next","value":[{{"id":"m1","chatId":"c1"}}]}}"#
+                            )
+                        } else {
+                            // The last page: the cursor for the round after it.
+                            format!(
+                                r#"{{"@odata.deltaLink":"{host}/cursor","value":[{{"id":"m2","chatId":"c2"}}]}}"#
+                            )
+                        };
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                        let _ = std::io::Write::flush(&mut stream);
                     }
-                    request.extend_from_slice(piece);
-                }
-                let request = String::from_utf8_lossy(&request).to_string();
-                let seen = lock_unpoisoned(&sink).len();
-                lock_unpoisoned(&sink).push(request);
-                let body = if seen == 0 {
-                    // The first page of the round: there is more of it.
-                    format!(
-                        r#"{{"@odata.nextLink":"{host}/next","value":[{{"id":"m1","chatId":"c1"}}]}}"#
-                    )
-                } else {
-                    // The last page: the cursor for the round after it.
-                    format!(
-                        r#"{{"@odata.deltaLink":"{host}/cursor","value":[{{"id":"m2","chatId":"c2"}}]}}"#
-                    )
-                };
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
-                let _ = std::io::Write::flush(&mut stream);
+                });
             }
         });
         (base, asked)

@@ -88,30 +88,53 @@ pub fn recording(body: &str) -> (String, Arc<Mutex<Vec<String>>>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 1024];
-            // The request is whole when the body has arrived.
-            while !whole(&request) {
-                let read = std::io::Read::read(&mut stream, &mut chunk).unwrap_or(0);
-                let Some(piece) = chunk.get(..read) else {
-                    break;
-                };
-                if read == 0 {
-                    break;
+            // Every connection is served on a thread of its own, and
+            // the requests on it are answered one after another until
+            // the client closes it. The client keeps the connection and
+            // asks again on it, so answering one request and closing
+            // races with the next one, which the client has already
+            // sent.
+            let sink = sink.clone();
+            let answer = answer.clone();
+            std::thread::spawn(move || {
+                while let Some(request) = read_request(&mut stream) {
+                    lock_unpoisoned(&sink).push(request);
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                    let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                    let _ = std::io::Write::flush(&mut stream);
                 }
-                request.extend_from_slice(piece);
-            }
-            let request = String::from_utf8_lossy(&request).to_string();
-            lock_unpoisoned(&sink).push(request);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
-                answer.len()
-            );
-            let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
-            let _ = std::io::Write::flush(&mut stream);
+            });
         }
     });
     (format!("http://127.0.0.1:{port}"), asked)
+}
+
+/// The request read from the connection, or nothing when the client
+/// has gone.
+///
+/// The request is read whole: the headers, and the body they promised.
+pub fn read_request(stream: &mut std::net::TcpStream) -> Option<String> {
+    let mut request = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    // The request is whole when the body has arrived.
+    while !whole(&request) {
+        let read = std::io::Read::read(stream, &mut chunk).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        let Some(piece) = chunk.get(..read) else {
+            break;
+        };
+        request.extend_from_slice(piece);
+    }
+    if request.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&request).to_string())
+    }
 }
 
 /// Whether the request read so far is the whole one: the headers, and
@@ -146,4 +169,54 @@ pub fn first_request(asked: &Arc<Mutex<Vec<String>>>) -> String {
 /// Locks a mutex, taking the poison rather than panicking.
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{OrDie, lock_unpoisoned, recording, whole};
+
+    /// The server answers a second request on the connection the first
+    /// one came on. The client keeps the connection and asks again on
+    /// it, and the server that closes after one answer resets it under
+    /// the request that is already on its way.
+    #[test]
+    fn a_connection_is_answered_more_than_once() {
+        let (base, asked) = recording(r#"{"value":[]}"#);
+        let address = base.trim_start_matches("http://").to_string();
+        let mut stream = std::net::TcpStream::connect(&address).or_die("a connection");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .or_die("a timeout");
+
+        for path in ["/one", "/two"] {
+            let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n");
+            std::io::Write::write_all(&mut stream, request.as_bytes()).or_die("a request");
+            std::io::Write::flush(&mut stream).or_die("a flush");
+            let answer = answer(&mut stream);
+            assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+        }
+
+        // Both requests were asked, and both were answered.
+        let asked = lock_unpoisoned(&asked);
+        assert_eq!(asked.len(), 2);
+    }
+
+    /// The answer read from the connection, whole.
+    fn answer(stream: &mut std::net::TcpStream) -> String {
+        let mut answer = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        while !whole(&answer) {
+            let read = std::io::Read::read(stream, &mut chunk).unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            let Some(piece) = chunk.get(..read) else {
+                break;
+            };
+            answer.extend_from_slice(piece);
+        }
+        String::from_utf8_lossy(&answer).to_string()
+    }
 }
