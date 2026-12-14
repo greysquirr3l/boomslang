@@ -115,6 +115,12 @@ enum Command {
         #[arg(default_value = ".")]
         into: PathBuf,
     },
+    /// Show the meetings of the next few days.
+    Calendar {
+        /// How many days to look ahead.
+        #[arg(long, default_value_t = 1)]
+        days: u64,
+    },
     /// Put a file in a chat.
     Upload {
         /// The chat to put it in.
@@ -310,6 +316,7 @@ async fn main() -> Result<()> {
             message_id,
             into,
         } => command_download(config, &chat_id, &message_id, &into).await,
+        Command::Calendar { days } => command_calendar(config, days).await,
         Command::Upload { chat_id, files } => command_upload(config, &chat_id, &files).await,
         Command::React {
             chat_id,
@@ -473,6 +480,36 @@ async fn command_search(config: Config, query: &str) -> Result<()> {
             hit.author(),
             text
         );
+    }
+    Ok(())
+}
+
+async fn command_calendar(config: Config, days: u64) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    let from = jiff::Timestamp::now();
+    let span = i64::try_from(days.saturating_mul(86_400)).unwrap_or(86_400);
+    let to = from + jiff::SignedDuration::from_secs(span);
+    let events = client
+        .events(from, to)
+        .await
+        .map_err(|err| anyhow::anyhow!(needs_scope(&err, "Calendars.Read", false)))?;
+    for event in events {
+        let when = event
+            .begins()
+            .map_or_else(String::new, |at| at.to_string());
+        // A meeting that can be joined is joined from where it is
+        // rather than where it is written down.
+        let where_ = event.join_url().map_or_else(
+            || {
+                event
+                    .location
+                    .as_ref()
+                    .and_then(|place| place.display_name.clone())
+                    .unwrap_or_default()
+            },
+            ToString::to_string,
+        );
+        println!("{when}\t{}\t{where_}", event.label());
     }
     Ok(())
 }

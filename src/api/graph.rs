@@ -239,6 +239,27 @@ impl GraphClient {
         Ok(value)
     }
 
+    /// GET with the header that asks the service for its answer in UTC.
+    ///
+    /// The calendar keeps its times in the zone they were written in.
+    /// A client wants the moment, not the wall clock in someone
+    /// else's office.
+    pub async fn get_in_utc<T: DeserializeOwned + Send>(&self, path: &str) -> Result<T> {
+        self.hold()?;
+        let authorization = self.authorization().await?;
+        let resp = self
+            .http
+            .get(self.url(path))
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .header("Accept", "application/json")
+            .header("Prefer", "outlook.timezone=\"UTC\"")
+            .send()
+            .await?;
+        let resp = self.check(resp).await?;
+        let value = resp.json::<T>().await?;
+        Ok(value)
+    }
+
     /// The bytes at a url that carries its own ticket.
     ///
     /// No token is sent with it: the url names another host, and the

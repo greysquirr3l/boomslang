@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use crate::api::calendar::{Calendar, Event};
 use crate::api::calls::{Call, Calls};
 use crate::api::channels::{ChannelRef, Channels};
 use crate::api::chats::{
@@ -330,6 +331,15 @@ impl TeamsClient {
     /// [`Error::Api`] when Graph refuses.
     pub async fn search_messages(&self, query: &str) -> Result<Vec<MessageHit>> {
         Search::new(&self.beta_graph).messages(query).await
+    }
+
+    /// The events between two moments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Graph refuses.
+    pub async fn events(&self, from: jiff::Timestamp, to: jiff::Timestamp) -> Result<Vec<Event>> {
+        Calendar::new(&self.graph).events(from, to).await
     }
 
     /// The files a message carries.
