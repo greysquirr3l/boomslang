@@ -2258,7 +2258,7 @@ fn ask_delete(app: &mut App) {
             ),
             then: Confirmed::Delete {
                 chat_id,
-                message_id: message.id.clone(),
+                message_id: message.id,
             },
         }),
     );
@@ -2277,7 +2277,7 @@ fn quote_focused(app: &mut App) {
         );
         return;
     };
-    app.quote = Some(message.id.clone());
+    app.quote = Some(message.id);
     app.focus = Focus::Compose;
 }
 
@@ -2698,15 +2698,10 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.fail(message);
         }
         AppEvent::Reacted(chat_id, message_id, reaction, leave) => {
-            if let Some(me) = app.me.clone() {
-                app.cache
-                    .set_reaction(&chat_id, &message_id, &reaction, &me, leave);
-            }
+            reaction_left(app, &chat_id, &message_id, &reaction, leave);
         }
         AppEvent::Deleted(chat_id, message_id) => {
-            app.cache.delete_message(&chat_id, &message_id);
-            // The cursor moves on to the next message.
-            app.focus_step(1);
+            message_deleted(app, &chat_id, &message_id);
         }
         AppEvent::Left(chat_id) => {
             let label = app
@@ -2748,6 +2743,22 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.fail(message);
         }
     }
+}
+
+/// A reaction was left on a message, or taken back.
+fn reaction_left(app: &mut App, chat_id: &str, message_id: &str, reaction: &str, leave: bool) {
+    let Some(me) = app.me.clone() else {
+        return;
+    };
+    app.cache
+        .set_reaction(chat_id, message_id, reaction, &me, leave);
+}
+
+/// A message was deleted.
+fn message_deleted(app: &mut App, chat_id: &str, message_id: &str) {
+    app.cache.delete_message(chat_id, message_id);
+    // The cursor moves on to the next message.
+    app.focus_step(1);
 }
 
 /// A picture in a message arrived, or did not.

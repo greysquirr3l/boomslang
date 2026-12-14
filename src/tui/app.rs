@@ -1431,7 +1431,7 @@ mod tests {
         app.focused = Some("one".to_string());
         app.select(1);
         assert_eq!(app.focused, None);
-        assert!(app.message_rows.is_empty());
+        assert_eq!(app.message_rows, []);
     }
 
     #[test]
