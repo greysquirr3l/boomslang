@@ -48,6 +48,11 @@ and call signalling — in the terminal.
   `! important`, an `@you` badge and tinted bubble when you are mentioned,
   and system events — calls with their length, people joining, renames,
   pins — as centred pills.
+- **A cursor over the messages.** `↑` `↓` (or `j` `k`) move it, and the
+  bar down the gutter says where it is; the message it is on is tinted.
+  `e` opens a picker of reactions — the same one again takes it back —
+  `d` asks before deleting a message of your own, and `y` puts what you
+  write next in reply to the message under the cursor.
 - **Where you left off.** Unread counts from Teams' own read marker, a
   `NEW` rule at the first unread message, day rules, and `n` to jump to
   the next unread chat. The window title carries the unread count. With
@@ -178,6 +183,7 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | `Channel.ReadBasic.All` | their channels |
    | `ChannelMessage.Send` | post and reply in channels |
    | `Presence.Read.All` | presence |
+   | `Calendars.Read` | the calendar |
 
    None of these needs an administrator: anyone can consent to them for
    themselves.
@@ -188,6 +194,7 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | --- | --- | --- |
    | `ChatMember.ReadWrite` | leaving group chats (`X`) | yes |
    | `ChannelMessage.Read.All` | reading channel threads | yes |
+   | `ProfilePhoto.Read.All` | the pictures of people (`ui.avatars`) | yes |
 
    The delta query needs one more, and it is not a delegated one:
    `Chat.Read.All`, added under "Add a permission → Microsoft Graph →
@@ -222,11 +229,14 @@ The config lives at `~/.config/boomslang/config.toml`:
 [auth]
 client_id = "00000000-0000-0000-0000-000000000000"   # your app registration
 tenant = "common"                                    # or a tenant id
-scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "Chat.Create", "ChatMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send", "Presence.Read.All"]
+scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "Chat.Create", "ChatMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send", "Presence.Read.All", "Calendars.Read"]
 client_secret = "…only for the call paths…"          # optional
 
 [graph]
 base = "https://graph.microsoft.com/v1.0"
+
+[logging]
+level = "info"         # off, error, warn, info, debug or trace
 
 [ui]
 poll_seconds = 5
@@ -243,6 +253,7 @@ pictures = "auto"       # blocks with a link to the picture; blocks or link alon
 splash = true           # the opening animation
 delta_messages = true    # ask Graph what changed in every chat, in one call
 sync_read_state = false # tell Graph when a chat is read, so other devices agree
+avatars = true          # draw people with their own face, when the permission is there
 ```
 
 With `cache = true` (the default), the chat list and the newest 200
@@ -374,6 +385,12 @@ boomslang chats               # list chats
 boomslang messages <chat-id>  # print a chat's messages
 boomslang send <chat-id> "hi"
 boomslang presence <user-id> [<user-id>…]
+boomslang people <query>                      # find the people who match
+boomslang search <query>                      # find the messages that match
+boomslang files <chat-id> <message-id>         # the files a message carries
+boomslang download <chat-id> <message-id> [dir] # fetch those files
+boomslang upload <chat-id> <file>…            # put a file in a chat
+boomslang calendar [--days N]                 # the meetings of the next few days
 boomslang react <chat-id> <message-id> "👍"    # react to a message
 boomslang unreact <chat-id> <message-id> "👍"  # take the reaction back
 boomslang delete <chat-id> <message-id>        # delete a message of your own
@@ -384,8 +401,10 @@ boomslang                     # the TUI
 boomslang demo                # the TUI, offline, with a made-up workspace
 ```
 
-The verbs that act on one message — reacting, deleting, quoting — are
-command-line for the moment.
+The verbs that act on one message — reacting, deleting, quoting — are in
+the interface too: the cursor walks the messages with `↑` `↓`, and `e`
+`d` and `y` act on the one it is on. The command line does the same
+without a cursor, which is what a script wants.
 
 The first run asks you to sign in:
 
@@ -460,8 +479,9 @@ src/
 | Key | Does |
 | --- | --- |
 | `Tab` `⇧Tab` | next / previous pane |
-| `↑` `↓` `j` `k` | move through chats, or scroll a line in messages |
+| `↑` `↓` `j` `k` | move through chats, or move the cursor over messages |
 | `g` `G` `Home` `End` | first / last chat, or oldest / newest message |
+| `e` `d` `y` | react to, delete, or quote the message under the cursor |
 | `PgUp` `PgDn`, wheel | scroll messages; past the top loads older history |
 | `Enter` `i` | write; `Enter` sends, `⌥⏎` / `⇧⏎` / `^J` adds a line |
 | `^W` `^U` `⌥←` `⌥→` | delete word, clear, move by word |

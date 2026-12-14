@@ -180,6 +180,20 @@ pub struct Reaction {
     pub user: Option<IdentitySet>,
 }
 
+impl Reaction {
+    /// Whether this reaction is one the signed-in person left, and of
+    /// the kind asked for.
+    pub fn is_mine(&self, me: &str, reaction: &str) -> bool {
+        reaction_emoji(self.reaction_type.as_deref().unwrap_or("like")) == reaction
+            && self
+                .user
+                .as_ref()
+                .and_then(|identity| identity.user.as_ref())
+                .and_then(|user| user.id.as_deref())
+                == Some(me)
+    }
+}
+
 /// The message a reply quotes, as Teams describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotedReply {
@@ -323,6 +337,11 @@ impl ChatMessage {
             }
         }
         tally
+    }
+
+    /// Whether the signed-in person has already left this reaction.
+    pub fn has_reaction(&self, me: &str, reaction: &str) -> bool {
+        self.reactions.iter().any(|held| held.is_mine(me, reaction))
     }
 
     /// A sentence describing a system event, when it is one Teams

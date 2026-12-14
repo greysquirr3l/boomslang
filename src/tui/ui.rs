@@ -29,6 +29,7 @@ use crate::api::chats::Chat;
 use crate::tui::app::{App, Confirm, Cue, Focus, Link, Overlay};
 use crate::tui::fx;
 use crate::tui::messages::{self, View};
+use crate::tui::reactions::{REACTIONS, ReactionPicker};
 use crate::tui::sidebar::{self, truncate};
 use crate::tui::theme;
 
@@ -181,8 +182,12 @@ fn finish(frame: &mut Frame, app: &mut App, elapsed: std::time::Duration, area: 
 fn compose_height(app: &App, width: u16) -> u16 {
     let inner = usize::from(width.saturating_sub(4)).max(1);
     let (rows, _) = app.compose.layout(inner);
-    // A new chat has a row of its own saying who it is for.
-    u16::try_from(rows.len().clamp(1, 6)).unwrap_or(1) + 2 + u16::from(app.is_new_chat())
+    // A new chat has a row of its own saying who it is for, and a
+    // quoted reply has one saying what it answers.
+    u16::try_from(rows.len().clamp(1, 6)).unwrap_or(1)
+        + 2
+        + u16::from(app.is_new_chat())
+        + u16::from(app.quote.is_some())
 }
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
@@ -319,9 +324,19 @@ fn scroll_hint(app: &App) -> Option<Line<'static>> {
     Some(Line::from(Span::styled(label, style)))
 }
 
-/// Scroll so the picked thread's first row is on screen: at the top when
-/// it was above, at the bottom when it was below. `scroll` counts rows up
-/// from the newest.
+/// Scroll so a row is on screen: at the bottom when it was above, at
+/// the top when it was below. `scroll` counts rows up from the newest.
+const fn reveal_row(app: &mut App, row: usize, total: usize, height: usize) {
+    let end = total.saturating_sub(app.scroll);
+    let start = end.saturating_sub(height);
+    if row < start {
+        app.scroll = total.saturating_sub(row + height);
+    } else if row >= end {
+        app.scroll = total.saturating_sub(row + 1);
+    }
+}
+
+/// Scroll so the picked thread's first row is on screen.
 fn reveal_thread(app: &mut App, threads: &[(usize, String)], total: usize, height: usize) {
     let Some(row) = app
         .selected_thread
@@ -331,12 +346,52 @@ fn reveal_thread(app: &mut App, threads: &[(usize, String)], total: usize, heigh
     else {
         return;
     };
-    let end = total.saturating_sub(app.scroll);
-    let start = end.saturating_sub(height);
-    if row < start {
-        app.scroll = total.saturating_sub(row + height);
-    } else if row >= end {
-        app.scroll = total.saturating_sub(row + 1);
+    reveal_row(app, row, total, height);
+}
+
+/// Scroll so the message under the cursor is on screen.
+fn reveal_focus(app: &mut App, messages: &[(usize, String)], total: usize, height: usize) {
+    let Some(row) = app
+        .focused
+        .as_deref()
+        .and_then(|id| messages.iter().find(|(_, held)| held == id))
+        .map(|(row, _)| *row)
+    else {
+        return;
+    };
+    reveal_row(app, row, total, height);
+}
+
+/// Keep the cursor on a message that is on screen.
+///
+/// A message that has scrolled out of view gives the cursor to the
+/// topmost message that is still there. A chat that has just been
+/// opened starts on its newest message.
+fn keep_focus_visible(
+    focused: &mut Option<String>,
+    messages: &[(usize, String)],
+    start: usize,
+    end: usize,
+) {
+    let on_screen = |row: usize| (start..end).contains(&row);
+    let here = focused
+        .as_deref()
+        .and_then(|id| messages.iter().find(|(_, held)| held == id))
+        .map(|(row, _)| *row);
+    match here {
+        Some(row) if on_screen(row) => {}
+        Some(_) => {
+            // It scrolled out of view: the topmost message that is
+            // left takes the cursor.
+            if let Some((_, id)) = messages.iter().find(|(row, _)| on_screen(*row)) {
+                *focused = Some(id.clone());
+            }
+        }
+        None => {
+            // A chat that has just been opened starts on its newest
+            // message.
+            *focused = messages.last().map(|(_, id)| id.clone());
+        }
     }
 }
 
@@ -382,6 +437,17 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let loading_older = chat_id
         .as_ref()
         .is_some_and(|id| app.loading_older.contains(id));
+    // A chat that has just been opened starts on its newest message, so
+    // that the cursor is on something from the first frame.
+    if app.focused.is_none()
+        && let Some(id) = app
+            .selected_chat()
+            .and_then(|chat| app.cache.history(&chat.id))
+            .and_then(|history| history.messages.last())
+            .map(|message| message.id.clone())
+    {
+        app.focused = Some(id);
+    }
     let view = View {
         history: app.selected_history(),
         me: app.me.as_deref(),
@@ -398,13 +464,14 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
         t,
         threads: chat.as_ref().is_some_and(Chat::is_channel),
         selected_thread: app.selected_thread.as_deref(),
+        focused: app.focused.as_deref(),
         images: &app.images,
         avatars: &app.avatars,
         depth: app.depth,
         picture_mode: app.picture_mode,
         failed: &app.image_failed,
     };
-    let rendered = messages::render(&view);
+    let mut rendered = messages::render(&view);
 
     // Anchored to the newest message; `scroll` counts rows up from it.
     let total = rendered.lines.len();
@@ -414,9 +481,19 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     if std::mem::take(&mut app.reveal_thread) {
         reveal_thread(app, &rendered.threads, total, height);
     }
+    // The cursor moved, so the view follows it.
+    if std::mem::take(&mut app.reveal_focus) {
+        reveal_focus(app, &rendered.messages, total, height);
+    }
     app.scroll = app.scroll.min(app.max_scroll);
     let end = total.saturating_sub(app.scroll);
     let start = end.saturating_sub(height);
+
+    // Each message keeps the row it was drawn on, so that the cursor
+    // can walk over them.
+    app.message_rows = std::mem::take(&mut rendered.messages);
+    // The cursor is never left on a message that is off screen.
+    keep_focus_visible(&mut app.focused, &app.message_rows, start, end);
 
     // Short conversations sit at the bottom, the way chats read.
     let shown = end - start;
@@ -533,8 +610,9 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     app.compose_area = area;
     frame.render_widget(block, area);
 
-    // A new chat says who it is for, on a row of its own.
-    let (to_line, editor) = if app.is_new_chat() {
+    // A new chat says who it is for, and a quoted reply says what it
+    // answers; either way the editor sits a row lower.
+    let (note_line, editor) = if app.is_new_chat() || app.quote.is_some() {
         let line = Rect {
             x: inner.x,
             y: inner.y,
@@ -551,8 +629,13 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         (None, inner)
     };
-    if let Some(line) = to_line {
-        frame.render_widget(Paragraph::new(to_row(app, line.width)), line);
+    if let Some(line) = note_line {
+        let row = if app.is_new_chat() {
+            to_row(app, line.width)
+        } else {
+            quote_row(app, line.width)
+        };
+        frame.render_widget(Paragraph::new(row), line);
     }
     let inner = editor;
 
@@ -622,6 +705,26 @@ fn to_row(app: &App, width: u16) -> Line<'static> {
             ),
         ]),
     }
+}
+
+/// The row that says what the reply answers.
+fn quote_row(app: &App, width: u16) -> Line<'static> {
+    let theme = app.theme;
+    let Some(message) = app.quoted_message() else {
+        return Line::default();
+    };
+    let text = format!(
+        "quoting {}: {}",
+        message.author(),
+        message.text().replace('\n', " ")
+    );
+    Line::from(vec![
+        Span::styled("↩ ", Style::default().fg(theme.accent)),
+        Span::styled(
+            truncate(&text, usize::from(width).saturating_sub(2)),
+            Style::default().fg(theme.muted),
+        ),
+    ])
 }
 
 fn draw_mentions(frame: &mut Frame, app: &App, compose: Rect) {
@@ -848,9 +951,12 @@ fn help_groups() -> Vec<ShortcutsGroup> {
             "messages",
             "Messages",
             &[
+                ("↑↓  j k", "move the cursor"),
+                ("Home End", "oldest / newest message"),
+                ("e", "react to it"),
+                ("d", "delete it"),
+                ("y", "quote it in a reply"),
                 ("PgUp PgDn", "page (also wheel)"),
-                ("↑↓  j k", "line"),
-                ("Home End", "oldest / newest"),
                 ("o", "open the newest link"),
                 ("click", "open the link under the cursor"),
             ],
@@ -909,6 +1015,7 @@ fn draw_overlay(frame: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
         }
         Overlay::Help => draw_help(frame, app, area),
         Overlay::Confirm(confirm) => draw_confirm(frame, app, confirm, area),
+        Overlay::Reactions(picker) => draw_reactions(frame, app, picker, area),
     };
     if app.motion.ambient() {
         paint::flow_border(frame.buffer_mut(), box_area, &theme, app.t(), 1.0);
@@ -951,6 +1058,51 @@ fn draw_confirm(frame: &mut Frame, app: &App, confirm: &Confirm, area: Rect) -> 
         Paragraph::new(lines).wrap(Wrap { trim: true }).block(block),
         box_area,
     );
+    box_area
+}
+
+/// The row of reactions on offer for the message under the cursor.
+fn draw_reactions(frame: &mut Frame, app: &App, picker: &ReactionPicker, area: Rect) -> Rect {
+    let theme = app.theme;
+    let body = Style::default().bg(theme.panel);
+    let mut chips: Vec<Span<'static>> = Vec::new();
+    for (index, (emoji, _)) in REACTIONS.iter().enumerate() {
+        if index > 0 {
+            chips.push(Span::styled(" ", body));
+        }
+        let chosen = index == picker.cursor();
+        let style = if chosen {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            body.fg(theme.text)
+        };
+        chips.push(Span::styled(format!(" {} {emoji} ", index + 1), style));
+    }
+    let lines = vec![
+        Line::from(Span::styled(
+            "React to this message",
+            body.fg(theme.text).add_modifier(Modifier::BOLD),
+        )),
+        Line::default(),
+        Line::from(chips),
+        Line::default(),
+        Line::from(Span::styled(
+            " 1…6 pick · ←→ move · ⏎ react · Esc no ",
+            body.fg(theme.muted),
+        )),
+    ];
+    let box_area = centered(area, 54, 7);
+    frame.render_widget(Clear, box_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.accent))
+        .style(body)
+        .padding(Padding::horizontal(1));
+    frame.render_widget(Paragraph::new(lines).block(block), box_area);
     box_area
 }
 
@@ -1071,6 +1223,14 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn the_message_under_the_cursor_is_marked_in_the_pane() {
+        let mut app = app();
+        app.focused = Some("1".into());
+        let screen = screen(&mut app, 80, 24);
+        assert!(screen.contains('▌'), "{screen}");
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! is what a Teams message carries — replies, reactions, mentions, files,
 //! edits, importance, events — and how a conversation is grouped.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
@@ -68,6 +69,8 @@ pub struct View<'a> {
     pub threads: bool,
     /// The thread picked in a channel, by its root post.
     pub selected_thread: Option<&'a str>,
+    /// The message the cursor is on, which is the one the keys act on.
+    pub focused: Option<&'a str>,
     /// The pictures already fetched.
     pub images: &'a images::Cache,
     /// The pictures of the people in the chat, when they have arrived.
@@ -88,6 +91,8 @@ pub struct Rendered {
     pub links: Vec<(usize, String)>,
     /// In a channel, the row each thread starts on, by its root post.
     pub threads: Vec<(usize, String)>,
+    /// Each message and the row it starts on.
+    pub messages: Vec<(usize, String)>,
 }
 
 impl Rendered {
@@ -599,7 +604,10 @@ fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>, inden
     let width = Bubble::content_width(view.width, inset);
 
     let mut rows: Vec<Row> = Vec::new();
+    // Where each message's own rows begin, and how many they are.
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(group.len());
     for message in group {
+        let start = rows.len();
         let mut bg = fill;
         if view.me.is_some_and(|me| message.mentions_user(me)) {
             bg = mix(bg, theme.mention, 0.12);
@@ -608,9 +616,21 @@ fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>, inden
         if glow > 0.0 {
             bg = mix(bg, theme.accent, 0.45 * ease_out_cubic(glow));
         }
+        // The message under the cursor is brighter, so it is plain
+        // which one the keys will act on.
+        if view.focused == Some(message.id.as_str()) {
+            bg = mix(bg, theme.accent, 0.25);
+        }
         rows.extend(message_rows(message, view, width, bg));
+        spans.push((start, rows.len() - start));
     }
+    let focused = group
+        .iter()
+        .zip(spans.iter())
+        .find(|(message, _)| view.focused == Some(message.id.as_str()))
+        .map(|(_, span)| *span);
 
+    let header = out.lines.len();
     out.push(group_header(first, group, view, (mine, indent), color));
     let cozy = view.density == Density::Cozy;
     let first_row = out.lines.len() + usize::from(cozy);
@@ -619,6 +639,11 @@ fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>, inden
             out.links.push((first_row + i, link.clone()));
         }
     }
+    // Each message keeps the row it starts on, so that the cursor can
+    // walk over them.
+    for (message, (start, _)) in group.iter().zip(spans.iter()) {
+        out.messages.push((first_row + start, message.id.clone()));
+    }
     out.lines.extend(
         Bubble::new(side, view.width, fill)
             .inset(inset)
@@ -626,6 +651,37 @@ fn draw_group(out: &mut Rendered, group: &[&ChatMessage], view: &View<'_>, inden
             .rows(rows.into_iter().map(|r| r.row))
             .lines(),
     );
+    // The bar in the gutter marks the message under the cursor.
+    if let Some((start, len)) = focused {
+        for row in first_row + start..first_row + start + len {
+            if let Some(line) = out.lines.get_mut(row) {
+                mark(line, theme);
+            }
+        }
+        // The header belongs to the first message of the group.
+        if start == 0
+            && let Some(line) = out.lines.get_mut(header)
+        {
+            mark(line, theme);
+        }
+    }
+}
+
+/// Put a bar in the first cell of a row, in the gutter.
+///
+/// The row starts with the space the bubble sits in, so the bar is
+/// drawn over the first of them; a row with no gutter is left alone.
+fn mark(line: &mut Line<'static>, theme: &Palette) {
+    let Some(first) = line.spans.first_mut() else {
+        return;
+    };
+    let mut text = first.content.to_string();
+    if !text.starts_with(' ') {
+        return;
+    }
+    text.replace_range(0..1, "▌");
+    first.content = Cow::Owned(text);
+    first.style = first.style.fg(theme.accent);
 }
 
 /// A message of yours that has not been confirmed yet.
@@ -983,6 +1039,7 @@ mod tests {
             t: 0.0,
             threads: false,
             selected_thread: None,
+            focused: None,
             images: cache,
             avatars,
             depth: ColorDepth::TrueColor,
@@ -1261,6 +1318,46 @@ mod tests {
         let (row, href) = rendered.links.first().cloned().unwrap_or_default();
         assert_eq!(href, "https://example.com");
         assert!(rendered.lines.get(row).is_some_and(|l| l.to_string().contains("the doc")));
+    }
+
+    #[test]
+    fn the_message_under_the_cursor_is_marked() {
+        let h = history(vec![
+            message("1", "Steven Baker", 7, "<p>first</p>"),
+            message("2", "Grace Hopper", 8, "<p>second</p>"),
+        ]);
+        let glow = HashMap::new();
+        let mut view = view(&h, &glow, 60);
+        view.focused = Some("2");
+        let rows = text(&render(&view));
+        let marked = rows.iter().filter(|row| row.starts_with('▌')).count();
+        assert!(marked > 0, "{rows:#?}");
+    }
+
+    #[test]
+    fn a_message_that_is_not_focused_is_not_marked() {
+        let h = history(vec![message("1", "Steven Baker", 7, "<p>first</p>")]);
+        let glow = HashMap::new();
+        let rows = text(&render(&view(&h, &glow, 60)));
+        assert!(!rows.iter().any(|row| row.starts_with('▌')), "{rows:#?}");
+    }
+
+    #[test]
+    fn each_message_reports_the_row_it_starts_on() {
+        let h = history(vec![
+            message("1", "Steven Baker", 7, "<p>first</p>"),
+            message("2", "Grace Hopper", 8, "<p>second</p>"),
+        ]);
+        let glow = HashMap::new();
+        let rendered = render(&view(&h, &glow, 60));
+        let ids: Vec<&str> = rendered
+            .messages
+            .iter()
+            .map(|(_, id)| id.as_str())
+            .collect();
+        assert_eq!(ids, ["1", "2"]);
+        let rows: Vec<usize> = rendered.messages.iter().map(|(row, _)| *row).collect();
+        assert!(rows.first() < rows.last(), "{rows:?}");
     }
 
     #[test]

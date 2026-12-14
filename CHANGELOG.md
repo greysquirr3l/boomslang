@@ -26,6 +26,32 @@ versions follow [semantic versioning](https://semver.org/).
   <message-id> "text"`.
 - A chat can be started with several people: `boomslang group
   <user-id>…`.
+- The search API, for finding people and messages: `boomslang people
+  <query>` and `boomslang search <query>`. The person search is only in
+  Graph's beta endpoint, so both go there.
+- The files of a chat, in and out: `boomslang files <chat-id>
+  <message-id>` lists what a message carries, `download` fetches those
+  files, and `upload <chat-id> <file>…` puts a file into a chat. The
+  download asks the preauthenticated URL Graph hands out, which names
+  another host and carries its own ticket, so the person's token does
+  not go with it.
+- The calendar: `boomslang calendar --days 7` lists the meetings of the
+  next few days. The times are asked for in UTC, so they read the same
+  wherever they are read.
+- The pictures of the people in a chat, drawn in place of their
+  initials. It needs `ProfilePhoto.Read.All`, which an administrator
+  has to grant, so it is not in the default sign-in: add it to `scopes`
+  and sign in again, and the pictures are only looked for when the
+  token says the permission is there.
+- A log, beside the config and owner-only: `logging.level` says how
+  much to write, and `RUST_LOG` overrides it. It is a file and not the
+  terminal, because the terminal belongs to the interface.
+- A cursor over the messages. `↑` `↓` move it, and the bar down the
+  gutter says where it is. `e` opens a picker of reactions, and the
+  same reaction again takes it back; `d` asks before deleting a
+  message of your own; `y` puts what you write next in reply to the
+  message under the cursor.
+
 - CI runs the checks the pre-push hook does: the tests, the doctests, the
   lint profile and the advisories. The lint profile lives in
   `.cargo/config.toml` as `cargo l`, so the hook, CI and the editor all

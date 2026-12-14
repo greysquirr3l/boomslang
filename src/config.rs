@@ -32,7 +32,6 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "ChannelMessage.Send",
     "Presence.Read.All",
     "Calendars.Read",
-    "ProfilePhoto.Read.All",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

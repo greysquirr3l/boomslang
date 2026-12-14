@@ -9,13 +9,14 @@ use cornichon::adapters::ratatui::transition::EffectManager;
 
 use cornichon::{ColorDepth, Density, Motion, Palette, TextEditor, ToastKind, ToastStack};
 
-use crate::api::chats::Chat;
-use crate::cache::{History, MessageCache};
+use crate::api::chats::{Chat, ChatMessage};
+use crate::cache::{History, MessageCache, Older};
 use crate::images;
 use crate::mentions::DraftMention;
 use crate::notify::Notifier;
 use crate::tui::fuzzy;
 use crate::tui::mentions::{Candidate, MentionPicker};
+use crate::tui::reactions::ReactionPicker;
 use crate::tui::sidebar::SidebarHit;
 
 /// Extra score for a search word found in a chat's own name rather than
@@ -49,6 +50,8 @@ pub enum Overlay {
     ChatPicker(SelectMenu),
     /// The people a message can mention.
     Mentions(MentionPicker),
+    /// The reactions a message can be given.
+    Reactions(ReactionPicker),
     /// The keyboard reference.
     Help,
     /// A question to answer before something that cannot be undone.
@@ -60,6 +63,13 @@ pub enum Overlay {
 pub enum Confirmed {
     /// Leave the chat with this id.
     Leave(String),
+    /// Delete the message with this id from the chat with this id.
+    Delete {
+        /// The chat the message is in.
+        chat_id: String,
+        /// The message to delete.
+        message_id: String,
+    },
 }
 
 /// Who a message being written is for.
@@ -116,6 +126,8 @@ pub struct Outgoing {
     pub chat_id: String,
     pub text: String,
     pub queued: Instant,
+    /// The message this one quotes, when it quotes one.
+    pub quote: Option<String>,
 }
 
 /// How long a freshly arrived message glows.
@@ -219,6 +231,18 @@ pub struct App {
     /// Whether the message pane should scroll the picked thread into view
     /// at the next draw.
     pub reveal_thread: bool,
+    /// The message the cursor is on, in the open chat.
+    pub focused: Option<String>,
+    /// Where each message of the open chat was drawn, by its id.
+    ///
+    /// The rows come from the last draw, so the cursor walks over the
+    /// messages that are on screen.
+    pub message_rows: Vec<(usize, String)>,
+    /// Whether the pane should scroll the focused message into view at
+    /// the next draw.
+    pub reveal_focus: bool,
+    /// The message the reply being written quotes, if any.
+    pub quote: Option<String>,
     /// Where the message pane was drawn, for clicks.
     pub messages_area: Rect,
     /// Where the compose box was drawn, for clicks.
@@ -334,6 +358,10 @@ impl App {
             sidebar_hits: Vec::new(),
             selected_thread: None,
             reveal_thread: false,
+            focused: None,
+            message_rows: Vec::new(),
+            reveal_focus: false,
+            quote: None,
             messages_area: Rect::default(),
             compose_area: Rect::default(),
             term_focused: true,
@@ -893,6 +921,11 @@ impl App {
         self.new_below = 0;
         self.divider = None;
         self.selected_thread = None;
+        // The cursor and the quote belong to the chat that was open.
+        self.focused = None;
+        self.message_rows.clear();
+        self.reveal_focus = false;
+        self.quote = None;
         if let Some(chat) = self.selected_chat().cloned() {
             let me = self.me.as_deref();
             let seen = self.cache.seen(&chat.id);
@@ -946,6 +979,114 @@ impl App {
         self.page_rows.saturating_sub(2).max(1)
     }
 
+    // ---- the message cursor --------------------------------------------
+
+    /// Move the cursor to the message before or after the one it is on.
+    ///
+    /// The rows come from the last draw, so the cursor walks over the
+    /// messages that were on screen. A negative step goes back in time.
+    pub fn focus_step(&mut self, step: isize) -> bool {
+        if self.message_rows.is_empty() {
+            return false;
+        }
+        let here = self
+            .focused
+            .as_deref()
+            .and_then(|id| self.message_rows.iter().position(|(_, held)| held == id));
+        let index = match here {
+            Some(index) => {
+                let moved = isize::try_from(index).unwrap_or(0).saturating_add(step);
+                usize::try_from(moved)
+                    .unwrap_or(0)
+                    .min(self.message_rows.len().saturating_sub(1))
+            }
+            None => {
+                if step < 0 {
+                    self.message_rows.len().saturating_sub(1)
+                } else {
+                    0
+                }
+            }
+        };
+        self.focus_on(index)
+    }
+
+    /// Put the cursor on the newest or the oldest message.
+    pub fn focus_edge(&mut self, newest: bool) -> bool {
+        if self.message_rows.is_empty() {
+            return false;
+        }
+        let index = if newest {
+            self.message_rows.len().saturating_sub(1)
+        } else {
+            0
+        };
+        self.focus_on(index)
+    }
+
+    /// Put the cursor on the message at this row of the last draw.
+    fn focus_on(&mut self, index: usize) -> bool {
+        let Some((_, id)) = self.message_rows.get(index) else {
+            return false;
+        };
+        if self.focused.as_deref() == Some(id.as_str()) {
+            return false;
+        }
+        self.focused = Some(id.clone());
+        self.reveal_focus = true;
+        true
+    }
+
+    /// Whether the cursor is on the oldest message held, and more
+    /// history is waiting behind it.
+    pub fn at_oldest_message(&self) -> bool {
+        let Some(id) = self.focused.as_deref() else {
+            return false;
+        };
+        let Some(chat) = self.selected_chat() else {
+            return false;
+        };
+        let Some(history) = self.cache.history(&chat.id) else {
+            return false;
+        };
+        if !matches!(history.older, Older::More(_)) {
+            return false;
+        }
+        history
+            .messages
+            .first()
+            .is_some_and(|message| message.id == id)
+    }
+
+    /// The message the cursor is on, in the open chat.
+    pub fn focused_message(&self) -> Option<&ChatMessage> {
+        let id = self.focused.as_deref()?;
+        self.message_with_id(id)
+    }
+
+    /// The message the reply being written quotes.
+    pub fn quoted_message(&self) -> Option<&ChatMessage> {
+        let id = self.quote.as_deref()?;
+        self.message_with_id(id)
+    }
+
+    /// The message with this id, in the open chat or in one of its
+    /// threads.
+    fn message_with_id(&self, id: &str) -> Option<&ChatMessage> {
+        let chat = self.selected_chat()?;
+        let history = self.cache.history(&chat.id)?;
+        history
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .or_else(|| {
+                history
+                    .messages
+                    .iter()
+                    .find_map(|post| post.replies.iter().find(|reply| reply.id == id))
+            })
+    }
+
     // ---- presentation --------------------------------------------------
 
     /// Queue a transition, when transitions are on.
@@ -980,12 +1121,19 @@ impl App {
 
     /// Queue a message for sending and show it straight away.
     pub fn enqueue(&mut self, chat_id: String, text: String) -> u64 {
+        self.enqueue_quoting(chat_id, text, None)
+    }
+
+    /// Queue a message that quotes another one, and show it straight
+    /// away.
+    pub fn enqueue_quoting(&mut self, chat_id: String, text: String, quote: Option<String>) -> u64 {
         self.next_outgoing += 1;
         self.outbox.push(Outgoing {
             id: self.next_outgoing,
             chat_id,
             text,
             queued: Instant::now(),
+            quote,
         });
         self.cue(Cue::Sent);
         self.scroll_to_latest();
@@ -1071,7 +1219,9 @@ impl App {
         let action = match &mut self.overlay {
             // A confirmation is answered in the key handler, which knows
             // what to do next.
-            Overlay::None | Overlay::Confirm(_) | Overlay::Mentions(_) => return None,
+            Overlay::None | Overlay::Confirm(_) | Overlay::Mentions(_) | Overlay::Reactions(_) => {
+                return None;
+            }
             Overlay::Help => {
                 self.overlay = Overlay::None;
                 return None;
@@ -1211,6 +1361,77 @@ mod tests {
             }),
             ..ChatMessage::default()
         }
+    }
+
+    #[test]
+    fn the_cursor_walks_over_the_messages() {
+        let mut app = App::default();
+        app.set_chats(vec![chat("c")]);
+        app.message_rows = vec![
+            (0, "one".to_string()),
+            (4, "two".to_string()),
+            (8, "three".to_string()),
+        ];
+        assert!(app.focus_step(1));
+        assert_eq!(app.focused.as_deref(), Some("one"));
+        assert!(app.focus_step(1));
+        assert_eq!(app.focused.as_deref(), Some("two"));
+        assert!(app.focus_step(1));
+        assert_eq!(app.focused.as_deref(), Some("three"));
+        // Past the ends, the cursor stays where it is.
+        assert!(!app.focus_step(1));
+        assert_eq!(app.focused.as_deref(), Some("three"));
+        assert!(app.focus_step(-1));
+        assert_eq!(app.focused.as_deref(), Some("two"));
+        assert!(app.focus_step(-1));
+        assert_eq!(app.focused.as_deref(), Some("one"));
+        assert!(!app.focus_step(-1));
+        assert_eq!(app.focused.as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn the_cursor_jumps_to_the_oldest_and_the_newest() {
+        let mut app = App::default();
+        app.set_chats(vec![chat("c")]);
+        app.message_rows = vec![
+            (0, "one".to_string()),
+            (4, "two".to_string()),
+            (8, "three".to_string()),
+        ];
+        assert!(app.focus_edge(false));
+        assert_eq!(app.focused.as_deref(), Some("one"));
+        assert!(app.focus_edge(true));
+        assert_eq!(app.focused.as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn the_oldest_message_asks_for_more_history() {
+        let mut app = App::default();
+        app.set_chats(vec![chat("c")]);
+        app.cache.merge_latest(
+            "c",
+            crate::api::chats::MessagePage {
+                messages: vec![message_from("ada", 12), message_from("me", 11)],
+                older: Some("more".into()),
+            },
+        );
+        app.message_rows = vec![(0, "me-11".to_string()), (4, "ada-12".to_string())];
+        assert!(app.focus_edge(false));
+        assert!(app.at_oldest_message());
+        // The newest message is not the oldest one.
+        assert!(app.focus_edge(true));
+        assert!(!app.at_oldest_message());
+    }
+
+    #[test]
+    fn another_chat_takes_the_cursor_with_it() {
+        let mut app = App::default();
+        app.set_chats(vec![chat("a"), chat("b")]);
+        app.message_rows = vec![(0, "one".to_string())];
+        app.focused = Some("one".to_string());
+        app.select(1);
+        assert_eq!(app.focused, None);
+        assert!(app.message_rows.is_empty());
     }
 
     #[test]
