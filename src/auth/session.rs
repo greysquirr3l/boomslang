@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::lock_unpoisoned;
@@ -49,7 +49,7 @@ struct SessionFile {
 struct StoredToken {
     identity: TokenIdentity,
     access_token: Redacted<String>,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
     #[serde(default)]
     granted_scope: Option<String>,
 }
@@ -191,7 +191,7 @@ impl SessionStore {
     }
 
     /// A stored token for this identity, if one is usable at `now`.
-    fn cached(&self, identity: &TokenIdentity, now: DateTime<Utc>) -> Option<AccessToken> {
+    fn cached(&self, identity: &TokenIdentity, now: Timestamp) -> Option<AccessToken> {
         // The value is copied out under the lock and the lock is
         // released before the expiry is judged, so a slow comparison
         // never holds up another caller.
@@ -212,7 +212,7 @@ impl SessionStore {
         if !matches {
             return None;
         }
-        if now + chrono::Duration::from_std(self.skew).unwrap_or_default() >= expires_at {
+        if now + SignedDuration::try_from(self.skew).unwrap_or_default() >= expires_at {
             return None;
         }
         Some(AccessToken::new(
@@ -265,7 +265,7 @@ impl TokenStore for SessionStore {
     fn get_or_mint<'a>(
         &'a self,
         identity: &'a TokenIdentity,
-        now: DateTime<Utc>,
+        now: Timestamp,
         mint: &'a (dyn Fn() -> CredentialFuture<'a> + Send + Sync),
     ) -> CredentialFuture<'a> {
         Box::pin(async move {
@@ -390,12 +390,12 @@ mod tests {
         let token = AccessToken::new(
             Redacted::new("value".to_string()),
             id.audience().clone(),
-            Utc::now() + chrono::Duration::hours(1),
+            Timestamp::now() + SignedDuration::from_secs(3600),
         );
         store.put(&id, &token)?;
 
         let reloaded = SessionStore::open(path.clone())?;
-        let found = reloaded.cached(&id, Utc::now());
+        let found = reloaded.cached(&id, Timestamp::now());
         assert_eq!(found.map(|t| t.expose().to_string()), Some("value".to_string()));
         std::fs::remove_file(&path).ok();
         Ok(())
@@ -410,11 +410,11 @@ mod tests {
         let token = AccessToken::new(
             Redacted::new("delegated".to_string()),
             delegated.audience().clone(),
-            Utc::now() + chrono::Duration::hours(1),
+            Timestamp::now() + SignedDuration::from_secs(3600),
         );
         store.put(&delegated, &token)?;
 
-        assert!(store.cached(&app, Utc::now()).is_none());
+        assert!(store.cached(&app, Timestamp::now()).is_none());
         std::fs::remove_file(&path).ok();
         Ok(())
     }

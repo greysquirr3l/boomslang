@@ -25,7 +25,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 use crate::auth::authorization_code::BrowserSignIn;
@@ -427,7 +427,7 @@ impl DelegatedSource {
         }
 
         let lifetime = parsed.expires_in.map_or(DEFAULT_TOKEN_LIFETIME, Duration::from_secs);
-        let expires_at = Utc::now() + chrono::Duration::seconds(lifetime.as_secs().cast_signed());
+        let expires_at = Timestamp::now() + SignedDuration::from_secs(lifetime.as_secs().cast_signed());
 
         Ok(AccessToken::new(
             Redacted::new(access_token),

@@ -11,7 +11,7 @@ use core::fmt;
 use core::future::Future;
 use core::pin::Pin;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::auth::types::{Audience, Redacted, ScopeSet, TenantId};
 use crate::error::Result;
@@ -58,13 +58,13 @@ pub enum AccountType {
 pub struct TokenRequest {
     audience: Audience,
     scopes: ScopeSet,
-    now: DateTime<Utc>,
+    now: Timestamp,
 }
 
 impl TokenRequest {
     /// Builds a request for one audience.
     #[must_use]
-    pub const fn new(audience: Audience, scopes: ScopeSet, now: DateTime<Utc>) -> Self {
+    pub const fn new(audience: Audience, scopes: ScopeSet, now: Timestamp) -> Self {
         Self {
             audience,
             scopes,
@@ -86,7 +86,7 @@ impl TokenRequest {
 
     /// The instant the token is wanted at.
     #[must_use]
-    pub const fn now(&self) -> DateTime<Utc> {
+    pub const fn now(&self) -> Timestamp {
         self.now
     }
 }
@@ -100,7 +100,7 @@ impl TokenRequest {
 pub struct AccessToken {
     value: Redacted<String>,
     audience: Audience,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 impl AccessToken {
@@ -109,7 +109,7 @@ impl AccessToken {
     pub const fn new(
         value: Redacted<String>,
         audience: Audience,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     ) -> Self {
         Self {
             value,
@@ -135,7 +135,7 @@ impl AccessToken {
 
     /// The instant the token stops being valid.
     #[must_use]
-    pub const fn expires_at(&self) -> DateTime<Utc> {
+    pub const fn expires_at(&self) -> Timestamp {
         self.expires_at
     }
 
@@ -202,7 +202,7 @@ mod tests {
         let token = AccessToken::new(
             Redacted::new("secret-token".to_string()),
             Audience::parse("https://graph.microsoft.com")?,
-            DateTime::<Utc>::UNIX_EPOCH,
+            Timestamp::UNIX_EPOCH,
         );
         let rendered = format!("{token:?}");
         assert!(!rendered.contains("secret-token"));

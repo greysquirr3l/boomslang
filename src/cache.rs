@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -94,7 +94,10 @@ pub struct MessageCache {
     histories: HashMap<String, History>,
     /// When each chat was last looked at here, for unread state.
     #[serde(default)]
-    seen: HashMap<String, DateTime<Utc>>,
+    seen: HashMap<String, Timestamp>,
+    /// Where the delta query got to, so the next round carries on.
+    #[serde(default)]
+    delta_cursor: Option<String>,
     /// Whether anything changed since the last save.
     #[serde(skip)]
     dirty: bool,
@@ -108,6 +111,7 @@ impl Default for MessageCache {
             chats: Vec::new(),
             histories: HashMap::new(),
             seen: HashMap::new(),
+            delta_cursor: None,
             dirty: false,
         }
     }
@@ -148,17 +152,58 @@ impl MessageCache {
     }
 
     /// When a chat was last looked at here.
-    pub fn seen(&self, chat_id: &str) -> Option<DateTime<Utc>> {
+    pub fn seen(&self, chat_id: &str) -> Option<Timestamp> {
         self.seen.get(chat_id).copied()
     }
 
     /// Record that a chat was looked at, up to `at`. Never moves backward.
-    pub fn mark_seen(&mut self, chat_id: &str, at: DateTime<Utc>) {
+    pub fn mark_seen(&mut self, chat_id: &str, at: Timestamp) {
         let entry = self.seen.entry(chat_id.to_string()).or_insert(at);
         if at > *entry {
             *entry = at;
         }
         self.dirty = true;
+    }
+
+    /// The chat with this id, to change.
+    pub fn chat_mut(&mut self, chat_id: &str) -> Option<&mut Chat> {
+        self.chats.iter_mut().find(|c| c.id == chat_id)
+    }
+
+    /// Where the delta query got to, so the next round carries on from
+    /// there.
+    pub fn delta_cursor(&self) -> Option<&str> {
+        self.delta_cursor.as_deref()
+    }
+
+    /// Remember where the delta query got to.
+    pub fn set_delta_cursor(&mut self, cursor: Option<String>) {
+        if self.delta_cursor != cursor {
+            self.delta_cursor = cursor;
+            self.dirty = true;
+        }
+    }
+
+    /// Merge the messages that changed, into the chats they belong to.
+    ///
+    /// The delta query answers with the messages of every chat at once,
+    /// and each one says which chat it is in. Returns whether anything
+    /// changed.
+    pub fn merge_changed(&mut self, messages: Vec<ChatMessage>) -> bool {
+        let mut by_chat: HashMap<String, Vec<ChatMessage>> = HashMap::new();
+        for message in messages {
+            let Some(chat_id) = message.chat_id.clone() else {
+                continue;
+            };
+            by_chat.entry(chat_id).or_default().push(message);
+        }
+        let mut changed = false;
+        for (chat_id, messages) in by_chat {
+            let history = self.histories.entry(chat_id).or_default();
+            changed |= history.upsert(messages);
+        }
+        self.dirty |= changed;
+        changed
     }
 
     pub fn set_chats(&mut self, chats: Vec<Chat>) {
@@ -300,7 +345,8 @@ impl MessageCache {
             user_id: &'a Option<String>,
             chats: &'a [Chat],
             histories: HashMap<&'a String, History>,
-            seen: &'a HashMap<String, DateTime<Utc>>,
+            seen: &'a HashMap<String, Timestamp>,
+            delta_cursor: &'a Option<String>,
         }
 
         let histories: HashMap<&String, History> = self
@@ -326,6 +372,7 @@ impl MessageCache {
             chats: &self.chats,
             histories,
             seen: &self.seen,
+            delta_cursor: &self.delta_cursor,
         })?)
     }
 }
@@ -354,14 +401,20 @@ pub fn remove(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use jiff::{civil, tz::TimeZone};
 
     use super::*;
+
+    use crate::testkit::OrDie;
 
     fn message(id: &str, minute: u32) -> ChatMessage {
         serde_json::from_value(serde_json::json!({
             "id": id,
-            "createdDateTime": Utc.with_ymd_and_hms(2026, 12, 10, 12, minute, 0).single(),
+            "createdDateTime": civil::date(2026, 12, 10)
+                .at(12, i8::try_from(minute).unwrap_or(0), 0, 0)
+                .to_zoned_datetime(TimeZone::UTC)
+                .map(|z| z.timestamp())
+                .ok(),
             "body": { "contentType": "text", "content": id },
         }))
         .unwrap_or_else(|_| ChatMessage { id: id.into(), ..ChatMessage::default() })
@@ -464,11 +517,60 @@ mod tests {
     }
 
     #[test]
+    fn the_delta_cursor_survives_a_reload() {
+        let mut cache = MessageCache::new();
+        cache.set_delta_cursor(Some("http://example.test/delta?$deltatoken=abc".to_string()));
+        let json = cache.to_json().or_die("the cache is written");
+        let back: MessageCache = serde_json::from_str(&json).or_die("the cache is read");
+        assert_eq!(
+            back.delta_cursor(),
+            Some("http://example.test/delta?$deltatoken=abc")
+        );
+    }
+
+    #[test]
+    fn changed_messages_join_the_chat_they_belong_to() {
+        let mut cache = MessageCache::new();
+        let messages = vec![
+            ChatMessage {
+                id: "m1".into(),
+                chat_id: Some("c1".into()),
+                ..ChatMessage::default()
+            },
+            ChatMessage {
+                id: "m2".into(),
+                chat_id: Some("c2".into()),
+                ..ChatMessage::default()
+            },
+            // A message with no chat has nowhere to go.
+            ChatMessage {
+                id: "m3".into(),
+                ..ChatMessage::default()
+            },
+        ];
+        assert!(cache.merge_changed(messages));
+        assert_eq!(cache.history("c1").map(|h| h.messages.len()), Some(1));
+        assert_eq!(cache.history("c2").map(|h| h.messages.len()), Some(1));
+        // Nothing is held for a chat that was never named.
+        assert!(cache.history("c3").is_none());
+    }
+
+    #[test]
     fn seen_never_moves_backward_and_survives_a_reload(
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut cache = MessageCache::new();
-        let later = Utc.with_ymd_and_hms(2026, 12, 10, 13, 0, 0).single().ok_or("time")?;
-        let earlier = Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).single().ok_or("time")?;
+        let later = civil::date(2026, 12, 10)
+            .at(13, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .map(|z| z.timestamp())
+            .ok()
+            .ok_or("time")?;
+        let earlier = civil::date(2026, 12, 10)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .map(|z| z.timestamp())
+            .ok()
+            .ok_or("time")?;
         cache.mark_seen("c", later);
         cache.mark_seen("c", earlier);
         assert_eq!(cache.seen("c"), Some(later));

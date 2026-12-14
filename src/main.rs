@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 use boomslang::api::calls::Call;
 use boomslang::api::channels::ChannelRef;
 use boomslang::api::chats::{
-    Chat, ChatMessage, MessagePage, OutgoingMessage, Profile, UserIdentity,
+    Chat, ChatMessage, DeltaRound, MessagePage, OutgoingMessage, Profile, UserIdentity, Viewpoint,
 };
 use boomslang::api::presence::UserPresence;
 use boomslang::auth::authorization_code::open_in_browser;
@@ -88,6 +88,30 @@ enum Command {
     Send { chat_id: String, text: String },
     /// Show presence for one or more user ids.
     Presence { user_ids: Vec<String> },
+    /// React to a message, with the reaction as the character itself.
+    React {
+        chat_id: String,
+        message_id: String,
+        reaction: String,
+    },
+    /// Take a reaction back.
+    Unreact {
+        chat_id: String,
+        message_id: String,
+        reaction: String,
+    },
+    /// Delete a message of your own.
+    Delete { chat_id: String, message_id: String },
+    /// Bring a deleted message back.
+    Undelete { chat_id: String, message_id: String },
+    /// Reply, quoting a message.
+    Quote {
+        chat_id: String,
+        message_id: String,
+        text: String,
+    },
+    /// Start a chat with several people.
+    Group { user_ids: Vec<String> },
     /// Show the effective configuration.
     Config {
         /// Write a starter config file to the config path.
@@ -153,6 +177,10 @@ enum AppEvent {
     Image(String, Thumb, Option<String>),
     /// A picture could not be fetched.
     ImageFailed(String),
+    /// The messages that changed in every chat.
+    Delta(DeltaRound),
+    /// The delta query was refused; the chat's own page is fetched now.
+    DeltaRefused,
     /// The service asked us to slow down.
     ///
     /// `after` is how long to wait before talking to it again, and
@@ -231,6 +259,28 @@ async fn main() -> Result<()> {
         Command::Messages { chat_id } => command_messages(config, &chat_id).await,
         Command::Send { chat_id, text } => command_send(config, &chat_id, &text).await,
         Command::Presence { user_ids } => command_presence(config, &user_ids).await,
+        Command::React {
+            chat_id,
+            message_id,
+            reaction,
+        } => command_react(config, &chat_id, &message_id, &reaction).await,
+        Command::Unreact {
+            chat_id,
+            message_id,
+            reaction,
+        } => command_unreact(config, &chat_id, &message_id, &reaction).await,
+        Command::Delete { chat_id, message_id } => {
+            command_delete(config, &chat_id, &message_id).await
+        }
+        Command::Undelete { chat_id, message_id } => {
+            command_undelete(config, &chat_id, &message_id).await
+        }
+        Command::Quote {
+            chat_id,
+            message_id,
+            text,
+        } => command_quote(config, &chat_id, &message_id, &text).await,
+        Command::Group { user_ids } => command_group(config, &user_ids).await,
         Command::Config { init } => command_config(&config, init),
         Command::Call {
             user_id,
@@ -317,7 +367,7 @@ async fn command_messages(config: Config, chat_id: &str) -> Result<()> {
             "[{}] {}: {}",
             message
                 .created_at
-                .map_or_else(String::new, |t| t.to_rfc3339()),
+                .map_or_else(String::new, |t| t.to_string()),
             message.author(),
             message.text()
         );
@@ -343,6 +393,64 @@ async fn command_presence(config: Config, user_ids: &[String]) -> Result<()> {
             presence.label()
         );
     }
+    Ok(())
+}
+
+async fn command_react(
+    config: Config,
+    chat_id: &str,
+    message_id: &str,
+    reaction: &str,
+) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    client.set_reaction(chat_id, message_id, reaction).await?;
+    println!("Reacted {reaction} to {message_id}");
+    Ok(())
+}
+
+async fn command_unreact(
+    config: Config,
+    chat_id: &str,
+    message_id: &str,
+    reaction: &str,
+) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    client.unset_reaction(chat_id, message_id, reaction).await?;
+    println!("Took {reaction} back from {message_id}");
+    Ok(())
+}
+
+async fn command_delete(config: Config, chat_id: &str, message_id: &str) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    let me = client.me().await?;
+    client.delete_message(&me.id, chat_id, message_id).await?;
+    println!("Deleted {message_id}");
+    Ok(())
+}
+
+async fn command_undelete(config: Config, chat_id: &str, message_id: &str) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    let me = client.me().await?;
+    client.undo_delete(&me.id, chat_id, message_id).await?;
+    println!("Brought {message_id} back");
+    Ok(())
+}
+
+async fn command_quote(config: Config, chat_id: &str, message_id: &str, text: &str) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    let message = boomslang::mentions::compose(text, &[]);
+    let sent = client
+        .reply_with_quote(chat_id, &[message_id.to_string()], &message.body)
+        .await?;
+    println!("Sent: {}", sent.id);
+    Ok(())
+}
+
+async fn command_group(config: Config, user_ids: &[String]) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    let me = client.me().await?;
+    let chat = client.create_group(&me.id, user_ids).await?;
+    println!("{}", chat.id);
     Ok(())
 }
 
@@ -457,6 +565,11 @@ struct Ctx {
     /// Where the folded sidebar sections are kept; `None` in the demo,
     /// where they last the session only.
     sections_path: Option<PathBuf>,
+    /// Whether to tell Graph when a chat has been read, so the other
+    /// devices show it read too.
+    sync_read_state: bool,
+    /// Whether to ask Graph, in one call, what changed in every chat.
+    delta_messages: bool,
 }
 
 impl Ctx {
@@ -579,6 +692,8 @@ async fn run_tui(config: Config) -> Result<()> {
         cache_path,
         pins_path,
         sections_path,
+        sync_read_state: config.ui.sync_read_state,
+        delta_messages: config.ui.delta_messages,
     };
     spawn_me(client.clone(), ctx.tx.clone());
     ctx.refresh();
@@ -605,6 +720,9 @@ async fn run_demo(config: &Config) -> Result<()> {
         cache_path: None,
         pins_path: None,
         sections_path: None,
+        // There is no Graph behind the demo, so there is nothing to tell.
+        sync_read_state: false,
+        delta_messages: false,
     };
     event_loop(app, &ctx, rx, DEMO_CHATTER, config).await
 }
@@ -735,6 +853,7 @@ async fn event_loop(
             mouse_on = app.mouse;
         }
         request_images(&mut app, ctx);
+        sync_read_state(&mut app, ctx);
         if app.should_quit {
             break Ok(());
         }
@@ -1466,9 +1585,116 @@ fn poll_graph(app: &mut App, ctx: &Ctx) {
         return;
     }
     ctx.refresh_with_presence(app.term_focused);
+    // The delta query brings the new messages of every chat in one
+    // call. It is an application-only query, so it needs a client
+    // secret and a registration with Chat.Read.All; without them the
+    // chat's own page is fetched instead.
+    if ctx.delta_messages
+        && app.delta_works
+        && client.has_app_secret()
+        && let Some(me) = app.me.clone()
+    {
+        let cursor = app.cache.delta_cursor().map(ToString::to_string);
+        spawn_delta(client.clone(), ctx.tx.clone(), me, cursor);
+        return;
+    }
     if let Some(chat_id) = app.selected_chat_id() {
         request_latest(app, ctx, chat_id);
     }
+}
+
+/// Tell Graph that the open chat has been read, when it has not been
+/// told already.
+///
+/// The read marker Graph keeps is the one every other device shows, so
+/// without this the chat stays unread in the browser, in Outlook and on
+/// the phone, however long it is read here.
+fn sync_read_state(app: &mut App, ctx: &Ctx) {
+    if !ctx.sync_read_state {
+        return;
+    }
+    let Some(client) = &ctx.client else {
+        return;
+    };
+    let Some(chat_id) = app.selected_chat_id() else {
+        return;
+    };
+    // A channel has its own read state, and no endpoint for it here.
+    if channel_of(app, &chat_id).is_some() {
+        return;
+    }
+    let Some(me) = app.me.clone() else {
+        return;
+    };
+    let Some(chat) = app.selected_chat().cloned() else {
+        return;
+    };
+    if !read_is_behind(app, &chat) {
+        return;
+    }
+    // Graph wants the home tenant of the person the chat is read for,
+    // and refuses the request without one.
+    let Some(tenant) = person_tenant(app, &chat, &me) else {
+        return;
+    };
+    let user = UserIdentity {
+        id: me,
+        tenant_id: tenant.to_string(),
+    };
+    spawn_mark_read(client.clone(), ctx.tx.clone(), chat_id.clone(), user);
+
+    // The receipt is on its way; say so here too, so it is not sent
+    // again before Graph answers with a chat list that carries its own
+    // marker.
+    if let Some(chat) = app.cache.chat_mut(&chat_id) {
+        let activity = chat.last_activity();
+        let viewpoint = chat.viewpoint.get_or_insert_with(Viewpoint::default);
+        if let Some(activity) = activity {
+            viewpoint.last_read = Some(activity);
+        }
+    }
+}
+
+/// Whether Graph has not been told that the chat has been read.
+///
+/// It has not when the newest message in the chat is one the signed-in
+/// person has looked at, and the read marker Graph keeps is older than
+/// that message.
+fn read_is_behind(app: &App, chat: &Chat) -> bool {
+    let Some(activity) = chat.last_activity() else {
+        return false;
+    };
+    // The message has to be one the person has looked at.
+    let Some(seen) = app.cache.seen(&chat.id) else {
+        return false;
+    };
+    if activity > seen {
+        return false;
+    }
+    // And Graph has to be behind it.
+    chat.viewpoint
+        .as_ref()
+        .and_then(|v| v.last_read)
+        .is_none_or(|read| activity > read)
+}
+
+/// Tell Graph that a chat has been read.
+fn spawn_mark_read(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    chat_id: String,
+    user: UserIdentity,
+) {
+    tokio::spawn(async move {
+        // A refusal to record the read is not worth a toast: the chat is
+        // read here either way, and the next poll tries again. A rate
+        // limit is worth the status bar.
+        if let Err(err) = client.mark_read(&chat_id, &user).await
+            && let Some(event) = throttled(&err)
+        {
+            drop(tx.send(event));
+        }
+    });
 }
 
 fn send(app: &mut App, ctx: &Ctx, text: String) {
@@ -1614,14 +1840,15 @@ fn toggle_pin(app: &mut App) {
     }
 }
 
-/// The tenant to name when hiding a chat for the signed-in person.
+/// The tenant to name when the chat is acted on for the signed-in
+/// person.
 ///
-/// Graph wants the home tenant of the person the chat is hidden for,
+/// Graph wants the home tenant of the person the request is made for,
 /// and refuses the request without one. The member list knows it
 /// exactly; a meeting chat does not always list its people, so the
 /// person's own tenant is learned from another chat they are in; and a
 /// chat that names a tenant of its own is the last word.
-fn hide_tenant<'a>(app: &'a App, chat: &'a Chat, me: &str) -> Option<&'a str> {
+fn person_tenant<'a>(app: &'a App, chat: &'a Chat, me: &str) -> Option<&'a str> {
     chat.member_tenant(me)
         .or_else(|| app.my_tenant())
         .or(chat.tenant_id.as_deref())
@@ -1645,7 +1872,7 @@ fn toggle_hidden(app: &mut App, ctx: &Ctx) {
     // that cannot succeed must not make the list lie. A workspace with
     // no client behind it never reaches Graph and needs no tenant.
     let tenant = if ctx.client.is_some() {
-        let Some(tenant) = hide_tenant(app, &chat, &me) else {
+        let Some(tenant) = person_tenant(app, &chat, &me) else {
             app.fail("this chat does not say which tenant you are in, so it cannot be hidden");
             return;
         };
@@ -1796,10 +2023,7 @@ fn describe(err: &boomslang::error::Error) -> String {
 
 /// The event a failed call turns into.
 fn failed(err: &boomslang::error::Error) -> AppEvent {
-    match throttled(err) {
-        Some(event) => event,
-        None => AppEvent::Failed(describe(err)),
-    }
+    throttled(err).unwrap_or_else(|| AppEvent::Failed(describe(err)))
 }
 
 /// The event a rate limit turns into.
@@ -1851,7 +2075,7 @@ fn held_ids(app: &App, chat_id: &str) -> HashSet<String> {
 
 /// A fresh chat list arrived.
 fn chats_arrived(app: &mut App, chats: Vec<Chat>) {
-    let before: HashMap<String, Option<DateTime<Utc>>> = app
+    let before: HashMap<String, Option<Timestamp>> = app
         .chats()
         .iter()
         .map(|c| (c.id.clone(), c.last_activity()))
@@ -1904,9 +2128,46 @@ fn messages_arrived(app: &mut App, chat_id: &str, page: MessagePage) {
     }
 }
 
+/// The changed messages arrived: merge them, and make what is new to
+/// the open chat glow, count below the fold and notify.
+fn delta_arrived(app: &mut App, round: DeltaRound) {
+    app.cache.set_delta_cursor(round.cursor);
+    let selected = app.selected_chat_id();
+    let before = selected
+        .as_deref()
+        .map_or_else(HashSet::new, |id| held_ids(app, id));
+    app.cache.merge_changed(round.messages);
+    let Some(chat_id) = selected else {
+        return;
+    };
+    if !before.is_empty() {
+        let me = app.me.clone();
+        let added: Vec<String> = app.cache.history(&chat_id).map_or_else(Vec::new, |h| {
+            h.messages
+                .iter()
+                .filter(|m| !before.contains(&m.id) && m.author_id() != me.as_deref())
+                .map(|m| m.id.clone())
+                .collect()
+        });
+        if !added.is_empty() {
+            if app.scroll > 0 {
+                app.new_below += added.len();
+            }
+            if !app.term_focused {
+                app.notifier
+                    .send("boomslang", &format!("{} new in the open chat", added.len()));
+            }
+            app.freshen(added);
+        }
+    }
+    if app.term_focused {
+        app.mark_selected_seen();
+    }
+}
+
 /// Toast (and, in the background, notify) chats that gained a message
 /// from someone else since the last refresh.
-fn announce(app: &mut App, before: &HashMap<String, Option<DateTime<Utc>>>) {
+fn announce(app: &mut App, before: &HashMap<String, Option<Timestamp>>) {
     let me = app.me.clone();
     let selected = app.selected_chat_id();
     let mut news: Vec<(String, String)> = Vec::new();
@@ -1978,19 +2239,7 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.fail(message);
         }
         AppEvent::Sent(outgoing, chat_id, message) => {
-            app.dequeue(outgoing);
-            app.status = "sent".to_string();
-            let id = message.id.clone();
-            match message.reply_to_id.clone() {
-                Some(root) => {
-                    if !app.cache.push_reply(&chat_id, &root, *message) {
-                        // The thread is not held; fetch it with the reply.
-                        app.pending_load = Some(Instant::now());
-                    }
-                }
-                None => app.cache.push_sent(&chat_id, *message),
-            }
-            app.freshen([id]);
+            sent_arrived(app, outgoing, &chat_id, message);
         }
         AppEvent::SendFailed(outgoing, message) => {
             if let Some(lost) = app.dequeue(outgoing)
@@ -2042,6 +2291,16 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.image_loading.remove(&url);
             app.image_failed.insert(url);
         }
+        AppEvent::Delta(round) => delta_arrived(app, round),
+        AppEvent::DeltaRefused => {
+            // The delta query needs an app token with a permission the
+            // registration may not have. Asking again will not help, so
+            // the chat's own page is fetched from now on.
+            app.delta_works = false;
+            app.fail(
+                "the app registration has not been given Chat.Read.All — each chat's page is fetched instead",
+            );
+        }
         AppEvent::ChatCreated(chat, message) => chat_created(app, &chat, *message),
         AppEvent::NewChatFailed(reason, text) => {
             app.compose.set(&text);
@@ -2052,24 +2311,46 @@ fn apply_event(app: &mut App, event: AppEvent) {
             message,
             chat_id,
         } => {
-            // The chat that was being fetched is free to be fetched
-            // again once the wait is over.
-            if let Some(chat_id) = chat_id {
-                app.loading.remove(&chat_id);
-            }
-            app.busy = false;
-            app.status = format!("rate limited — trying again in {}", wait_text(after));
-            app.toast(
-                ToastKind::Error,
-                "Rate limited",
-                format!("{message} — trying again in {}", wait_text(after)),
-            );
+            throttled_arrived(app, after, &message, chat_id);
         }
         AppEvent::Failed(message) => {
             app.busy = false;
             app.fail(message);
         }
     }
+}
+
+/// A message that was sent has arrived.
+fn sent_arrived(app: &mut App, outgoing: u64, chat_id: &str, message: Box<ChatMessage>) {
+    app.dequeue(outgoing);
+    app.status = "sent".to_string();
+    let id = message.id.clone();
+    match message.reply_to_id.clone() {
+        Some(root) => {
+            if !app.cache.push_reply(chat_id, &root, *message) {
+                // The thread is not held; fetch it with the reply.
+                app.pending_load = Some(Instant::now());
+            }
+        }
+        None => app.cache.push_sent(chat_id, *message),
+    }
+    app.freshen([id]);
+}
+
+/// The service asked us to slow down.
+fn throttled_arrived(app: &mut App, after: Duration, message: &str, chat_id: Option<String>) {
+    // The chat that was being fetched is free to be fetched
+    // again once the wait is over.
+    if let Some(chat_id) = chat_id {
+        app.loading.remove(&chat_id);
+    }
+    app.busy = false;
+    app.status = format!("rate limited — trying again in {}", wait_text(after));
+    app.toast(
+        ToastKind::Error,
+        "Rate limited",
+        format!("{message} — trying again in {}", wait_text(after)),
+    );
 }
 
 /// Fetch the pictures the open chat shows.
@@ -2184,6 +2465,37 @@ fn presence_ids(chats: &[Chat]) -> Vec<String> {
     ids.dedup();
     ids.truncate(650);
     ids
+}
+
+/// Fetch the messages that changed in every chat.
+fn spawn_delta(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    user_id: String,
+    cursor: Option<String>,
+) {
+    tokio::spawn(async move {
+        match client.delta_messages(&user_id, cursor.as_deref()).await {
+            Ok(round) => drop(tx.send(AppEvent::Delta(round))),
+            Err(err) => {
+                // A refusal that is not a rate limit means the app
+                // registration has not been given the permission, and
+                // asking again will not help.
+                if let boomslang::error::Error::Api {
+                    status: 403,
+                    code: _,
+                    message: _,
+                } = err
+                {
+                    drop(tx.send(AppEvent::DeltaRefused));
+                    return;
+                }
+                if let Some(event) = throttled(&err) {
+                    drop(tx.send(event));
+                }
+            }
+        }
+    });
 }
 
 /// Fetch the chat list, and the presence of the people in it when
@@ -2306,14 +2618,13 @@ fn spawn_channels(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>)
     tokio::spawn(async move {
         let event = match client.channels().await {
             Ok(channels) => AppEvent::Channels(channels),
-            Err(err) => match throttled(&err) {
-                Some(event) => event,
-                None => AppEvent::Failed(needs_scope(
+            Err(err) => throttled(&err).unwrap_or_else(|| {
+                AppEvent::Failed(needs_scope(
                     &err,
                     "Team.ReadBasic.All and Channel.ReadBasic.All",
                     false,
-                )),
-            },
+                ))
+            }),
         };
         drop(tx.send(event));
     });
@@ -2431,7 +2742,7 @@ fn spawn_call(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boomslang::api::chats::ChatMember;
+    use boomslang::api::chats::{ChatMember, Viewpoint};
 
     #[test]
     fn slash_commands_map_to_actions() {
@@ -2509,6 +2820,8 @@ mod tests {
             cache_path: None,
             pins_path: None,
             sections_path: None,
+            sync_read_state: false,
+            delta_messages: false,
         };
         assert!(dispatch(Action::ToggleHidden, &ctx, &mut app).is_ok());
         assert!(app.chats().iter().any(|c| c.id == "ch-general" && !c.is_hidden()));
@@ -2563,8 +2876,22 @@ mod tests {
             after: Duration::from_secs(30),
             message: "too many requests".into(),
         };
-        assert!(matches!(throttled(&err), Some(AppEvent::Throttled { .. })));
-        assert!(matches!(failed(&err), AppEvent::Throttled { .. }));
+        assert!(matches!(
+            throttled(&err),
+            Some(AppEvent::Throttled {
+                after: _,
+                message: _,
+                chat_id: _
+            })
+        ));
+        assert!(matches!(
+            failed(&err),
+            AppEvent::Throttled {
+                after: _,
+                message: _,
+                chat_id: _
+            }
+        ));
         let other = boomslang::error::Error::NotFound("x".into());
         assert!(matches!(failed(&other), AppEvent::Failed(_)));
     }
@@ -2866,6 +3193,110 @@ mod tests {
 
     /// A meeting chat that does not list its people, beside a chat
     /// that does.
+    #[test]
+    fn a_chat_graph_has_not_been_told_about_is_behind() {
+        let at = Timestamp::now();
+        let mut chat = Chat {
+            id: "c1".into(),
+            last_message: Some(ChatMessage {
+                id: "m1".into(),
+                created_at: Some(at),
+                ..ChatMessage::default()
+            }),
+            ..Chat::default()
+        };
+        let mut app = App::default();
+        app.set_chats(vec![chat.clone()]);
+        // The person has looked at the chat, so the message is read
+        // here, but Graph has not been told.
+        app.cache.mark_seen("c1", at);
+        assert!(read_is_behind(&app, &chat));
+
+        // Once Graph knows, the chat is not behind any more.
+        chat.viewpoint = Some(Viewpoint {
+            last_read: Some(at),
+            is_hidden: false,
+        });
+        assert!(!read_is_behind(&app, &chat));
+    }
+
+    #[test]
+    fn a_message_that_came_after_the_look_is_not_read_yet() {
+        let at = Timestamp::now();
+        let chat = Chat {
+            id: "c1".into(),
+            last_message: Some(ChatMessage {
+                id: "m1".into(),
+                created_at: Some(at + jiff::SignedDuration::from_secs(30)),
+                ..ChatMessage::default()
+            }),
+            ..Chat::default()
+        };
+        let mut app = App::default();
+        app.set_chats(vec![chat.clone()]);
+        app.cache.mark_seen("c1", at);
+        // The person has not looked at this message, so it is not read,
+        // and marking it read would be a lie.
+        assert!(!read_is_behind(&app, &chat));
+    }
+
+    #[test]
+    fn a_chat_nobody_has_looked_at_is_not_read() {
+        let at = Timestamp::now();
+        let chat = Chat {
+            id: "c1".into(),
+            last_message: Some(ChatMessage {
+                id: "m1".into(),
+                created_at: Some(at),
+                ..ChatMessage::default()
+            }),
+            ..Chat::default()
+        };
+        let mut app = App::default();
+        app.set_chats(vec![chat.clone()]);
+        // Nothing was read here, so there is nothing to tell Graph.
+        assert!(!read_is_behind(&app, &chat));
+    }
+
+    #[test]
+    fn the_changed_messages_make_the_open_chat_glow() {
+        let mut app = app_with_a_person();
+        app.me = Some("u1".into());
+        // The chat is open, and holds a message already.
+        app.cache.merge_latest(
+            "c1",
+            MessagePage {
+                messages: vec![ChatMessage {
+                    id: "m0".into(),
+                    chat_id: Some("c1".into()),
+                    created_at: Some(Timestamp::now()),
+                    ..ChatMessage::default()
+                }],
+                older: None,
+            },
+        );
+        let round = DeltaRound {
+            messages: vec![ChatMessage {
+                id: "m1".into(),
+                chat_id: Some("c1".into()),
+                created_at: Some(Timestamp::now()),
+                ..ChatMessage::default()
+            }],
+            cursor: Some("http://example.test/delta".to_string()),
+        };
+        delta_arrived(&mut app, round);
+
+        // The message joins the chat it is in...
+        assert_eq!(app.cache.history("c1").map(|h| h.messages.len()), Some(2));
+        // ...it glows, because it is new...
+        assert!(app.fresh.contains_key("m1"), "{:?}", app.fresh);
+        // ...and the cursor is kept for the next round.
+        assert_eq!(
+            app.cache.delta_cursor(),
+            Some("http://example.test/delta")
+        );
+    }
+
     fn app_with_a_meeting_chat() -> App {
         let mut app = App::default();
         app.me = Some("me".into());
@@ -2899,7 +3330,7 @@ mod tests {
         assert_eq!(
             app.chats()
                 .first()
-                .map(|chat| hide_tenant(&app, chat, "me")),
+                .map(|chat| person_tenant(&app, chat, "me")),
             Some(Some("t1"))
         );
     }
@@ -2911,7 +3342,7 @@ mod tests {
         assert_eq!(
             app.chats()
                 .first()
-                .map(|chat| hide_tenant(&app, chat, "someone-else")),
+                .map(|chat| person_tenant(&app, chat, "someone-else")),
             Some(None)
         );
     }
@@ -2926,7 +3357,7 @@ mod tests {
             tenant_id: Some("t2".into()),
             ..Chat::default()
         };
-        assert_eq!(hide_tenant(&app, &meeting, "someone-else"), Some("t2"));
+        assert_eq!(person_tenant(&app, &meeting, "someone-else"), Some("t2"));
     }
 
     #[test]

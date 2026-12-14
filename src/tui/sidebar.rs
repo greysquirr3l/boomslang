@@ -1,6 +1,6 @@
 //! The chat list: a search box and a card per chat.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Modifier, Style};
@@ -144,7 +144,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     app.sidebar_offset = scroll_to_selection(app, &rows, &height_of, list.height);
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut lines: Vec<Line> = Vec::new();
     let mut hits = Vec::new();
     let mut y = list.y;
@@ -309,7 +309,7 @@ fn search_line(app: &App, width: usize, no_match: bool) -> Line<'static> {
 }
 
 /// A chat's card: one line in compact density, two in cozy.
-fn card(app: &App, chat: &Chat, selected: bool, width: usize, now: DateTime<Utc>) -> Vec<Line<'static>> {
+fn card(app: &App, chat: &Chat, selected: bool, width: usize, now: Timestamp) -> Vec<Line<'static>> {
     let theme = app.theme;
     let count = app.unread_count(chat);
     let row_bg = if selected { theme.raised } else { theme.panel };
@@ -342,7 +342,7 @@ fn name_line(
     base: Style,
     selected: bool,
     width: usize,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Line<'static> {
     let theme = app.theme;
     let count = app.unread_count(chat);
@@ -455,6 +455,8 @@ pub fn hit(app: &App, row: u16) -> Option<SidebarHit> {
 mod tests {
     use super::*;
 
+    use crate::testkit::OrDie;
+
     fn chat(id: &str) -> Chat {
         Chat {
             id: id.into(),
@@ -506,7 +508,7 @@ mod tests {
         app.set_chats(vec![chat("a"), chat("b")]);
         app.pinned = vec!["a".to_string()];
         let card = |app: &App, id: &str| -> String {
-            let chat = app.chats().iter().find(|c| c.id == id).unwrap();
+            let chat = app.chats().iter().find(|c| c.id == id).or_die("the chat");
             name_line(
                 app,
                 chat,
@@ -514,7 +516,7 @@ mod tests {
                 Style::default(),
                 false,
                 40,
-                Utc::now(),
+                Timestamp::now(),
             )
             .spans
             .iter()

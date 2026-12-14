@@ -25,3 +25,6 @@ pub mod pins;
 pub mod sections;
 pub mod teams;
 pub mod tui;
+
+#[cfg(test)]
+mod testkit;

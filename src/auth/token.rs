@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::lock_unpoisoned;
 use crate::auth::source::{AccessToken, CredentialFuture, CredentialSource, TokenRequest};
@@ -70,7 +70,7 @@ pub trait TokenStore: Send + Sync {
     fn get_or_mint<'a>(
         &'a self,
         identity: &'a TokenIdentity,
-        now: DateTime<Utc>,
+        now: Timestamp,
         mint: &'a (dyn Fn() -> CredentialFuture<'a> + Send + Sync),
     ) -> CredentialFuture<'a>;
 
@@ -130,7 +130,7 @@ impl TokenClient {
     ///
     /// Returns [`Error::Auth`](crate::error::Error::Auth) when the
     /// credential is refused or unavailable.
-    pub async fn token(&self, now: DateTime<Utc>) -> Result<AccessToken> {
+    pub async fn token(&self, now: Timestamp) -> Result<AccessToken> {
         let mint = || -> CredentialFuture<'_> {
             Box::pin(async move {
                 let request = TokenRequest::new(self.audience.clone(), self.scopes.clone(), now);
@@ -199,7 +199,7 @@ impl TokenCache {
     }
 
     /// A cached token for this identity, if one is usable at `now`.
-    fn cached(&self, identity: &TokenIdentity, now: DateTime<Utc>) -> Option<AccessToken> {
+    fn cached(&self, identity: &TokenIdentity, now: Timestamp) -> Option<AccessToken> {
         // The value is copied out under the lock and the lock is
         // released before the expiry is judged, so a slow comparison
         // never holds up another caller.
@@ -214,7 +214,7 @@ impl TokenCache {
             })
         };
         let (value, audience, expires_at) = cached?;
-        if now + chrono::Duration::from_std(self.skew).unwrap_or_default() >= expires_at {
+        if now + SignedDuration::try_from(self.skew).unwrap_or_default() >= expires_at {
             return None;
         }
         Some(AccessToken::new(
@@ -249,7 +249,7 @@ impl TokenStore for TokenCache {
     fn get_or_mint<'a>(
         &'a self,
         identity: &'a TokenIdentity,
-        now: DateTime<Utc>,
+        now: Timestamp,
         mint: &'a (dyn Fn() -> CredentialFuture<'a> + Send + Sync),
     ) -> CredentialFuture<'a> {
         Box::pin(async move {
@@ -326,7 +326,7 @@ mod tests {
                 Ok(AccessToken::new(
                     crate::auth::types::Redacted::new("token".to_string()),
                     request.audience().clone(),
-                    Utc::now() + chrono::Duration::hours(1),
+                    Timestamp::now() + SignedDuration::from_secs(3600),
                 ))
             })
         }
@@ -358,7 +358,7 @@ mod tests {
         let source = Arc::new(CountingSource::new());
         let store = Arc::new(TokenCache::new());
         let client = client(&source, &store)?;
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let first = client.token(now).await?;
         let second = client.token(now).await?;
@@ -373,7 +373,7 @@ mod tests {
         let source = Arc::new(CountingSource::new());
         let store = Arc::new(TokenCache::new());
         let client = client(&source, &store)?;
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         client.token(now).await?;
 

@@ -13,7 +13,10 @@ categories = ["command-line-utilities"]
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.22.1"
-chrono = { version = "0.4.45", features = ["serde"] }
+# The clock and the calendar. chrono is unmaintained (RUSTSEC-2026-0543),
+# so the times here are jiff's. Its zone database is bundled, so the local
+# clock is right on a machine that has no system one.
+jiff = { version = "1.1.1", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive"] }
 # The UI toolkit, from the sibling checkout; `fx` brings the transitions.
 cornichon = { path = "../cornichon/crates/cornichon", features = ["fx"] }

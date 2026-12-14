@@ -40,7 +40,7 @@ pub use source::{
 pub use token::{TokenCache, TokenClient, TokenStore, TokenStoreDescription};
 pub use types::{Audience, ClientId, Redacted, ScopeSet, TenantId, TokenIdentity};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 /// Locks a mutex, taking the poison rather than panicking.
 ///
@@ -71,6 +71,6 @@ pub trait BearerSource: Send + Sync {
 
 impl BearerSource for TokenClient {
     fn bearer(&self) -> CredentialFuture<'_> {
-        Box::pin(async move { self.token(Utc::now()).await })
+        Box::pin(async move { self.token(Timestamp::now()).await })
     }
 }

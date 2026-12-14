@@ -252,6 +252,21 @@ impl GraphClient {
         Ok(())
     }
 
+    /// POST to an endpoint that takes no body and answers with no
+    /// content, such as `204 No Content`.
+    pub async fn post_nothing(&self, path: &str) -> Result<()> {
+        self.hold()?;
+        let authorization = self.authorization().await?;
+        let resp = self
+            .http
+            .post(self.url(path))
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .send()
+            .await?;
+        let _ = self.check(resp).await?;
+        Ok(())
+    }
+
     pub async fn post_empty<T: DeserializeOwned + Send>(&self, path: &str) -> Result<T> {
         self.hold()?;
         let authorization = self.authorization().await?;
@@ -314,10 +329,13 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
-    let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-    let at = at.with_timezone(&chrono::Utc);
+    let at = jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
+        .ok()?;
     // A moment already past means we may go now.
-    Some((at - chrono::Utc::now()).to_std().unwrap_or(Duration::ZERO))
+    Some(
+        Duration::try_from(at - jiff::Timestamp::now()).unwrap_or(Duration::ZERO),
+    )
 }
 
 impl std::fmt::Debug for GraphClient {
@@ -343,6 +361,15 @@ mod tests {
 
     use super::*;
 
+    use crate::testkit::OrDie;
+
+    /// The moment as an HTTP date, which is what the header carries.
+    fn http_date(at: &jiff::Timestamp) -> String {
+        jiff::fmt::rfc2822::DateTimePrinter::new()
+            .timestamp_to_rfc9110_string(at)
+            .or_die("a timestamp as a date")
+    }
+
     #[test]
     fn a_retry_after_in_seconds_is_taken_as_it_is() {
         assert_eq!(parse_retry_after("42"), Some(Duration::from_secs(42)));
@@ -351,16 +378,16 @@ mod tests {
 
     #[test]
     fn a_retry_after_may_be_a_moment() {
-        let at = chrono::Utc::now() + chrono::Duration::seconds(30);
-        let waited = parse_retry_after(&at.to_rfc2822()).expect("a date is a wait");
+        let at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(30);
+        let waited = parse_retry_after(&http_date(&at)).or_die("a date is a wait");
         assert!(waited <= Duration::from_secs(30), "{waited:?}");
         assert!(waited >= Duration::from_secs(25), "{waited:?}");
     }
 
     #[test]
     fn a_retry_after_in_the_past_means_go_now() {
-        let at = chrono::Utc::now() - chrono::Duration::seconds(30);
-        assert_eq!(parse_retry_after(&at.to_rfc2822()), Some(Duration::ZERO));
+        let at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(30);
+        assert_eq!(parse_retry_after(&http_date(&at)), Some(Duration::ZERO));
     }
 
     #[test]
@@ -408,7 +435,7 @@ mod tests {
                 Ok(crate::auth::AccessToken::new(
                     crate::auth::Redacted::new("token".to_string()),
                     crate::auth::Audience::parse("https://graph.microsoft.com")?,
-                    chrono::Utc::now(),
+                    jiff::Timestamp::now(),
                 ))
             })
         }
@@ -419,15 +446,15 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("a runtime")
+            .or_die("a runtime")
             .block_on(future)
     }
 
     /// A server on the loopback that answers every request with the
     /// given headers and body, and counts what it was asked.
     fn answering(hits: Arc<AtomicUsize>, headers: &str, body: &str) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port to bind");
-        let port = listener.local_addr().expect("an address").port();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").or_die("a port to bind");
+        let port = listener.local_addr().or_die("an address").port();
         let headers = headers.to_string();
         let body = body.to_string();
         std::thread::spawn(move || {
@@ -457,22 +484,33 @@ mod tests {
             "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7",
             r#"{"error":{"code":"activityLimitReached","message":"Client application has been throttled"}}"#,
         );
-        let client = GraphClient::new(base, Arc::new(Always)).expect("a client");
+        let client = GraphClient::new(base, Arc::new(Always)).or_die("a client");
 
         // The first request is refused, and the refusal carries the
         // wait the service asked for.
         let err = block_on(client.get::<serde_json::Value>("/chats"))
-            .expect_err("a rate limit is not a value");
+            .err()
+            .or_die("a rate limit is not a value");
         let Error::Throttled { after, message } = err else {
-            panic!("expected a rate limit");
+            unreachable!("expected a rate limit");
         };
         assert_eq!(after, Duration::from_secs(7), "{message}");
         assert!(client.throttled_until().is_some());
 
         // Nothing is asked of the service during the wait.
-        let err =
-            block_on(client.get::<serde_json::Value>("/chats")).expect_err("the client waits");
-        assert!(matches!(err, Error::Throttled { .. }), "{err:?}");
+        let err = block_on(client.get::<serde_json::Value>("/chats"))
+            .err()
+            .or_die("the client waits");
+        assert!(
+            matches!(
+                err,
+                Error::Throttled {
+                    after: _,
+                    message: _
+                }
+            ),
+            "{err:?}"
+        );
         assert_eq!(
             hits.load(Ordering::Relaxed),
             1,
@@ -484,11 +522,11 @@ mod tests {
     fn a_request_already_on_its_way_does_not_cancel_the_wait() {
         let hits = Arc::new(AtomicUsize::new(0));
         let base = answering(
-            hits.clone(),
+            hits,
             "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7",
             r#"{"error":{"code":"activityLimitReached","message":"throttled"}}"#,
         );
-        let client = GraphClient::new(base, Arc::new(Always)).expect("a client");
+        let client = GraphClient::new(base, Arc::new(Always)).or_die("a client");
         let _ = block_on(client.get::<serde_json::Value>("/chats"));
         assert!(client.throttled_until().is_some());
 
@@ -502,11 +540,11 @@ mod tests {
     fn a_request_that_goes_through_after_the_wait_starts_the_count_again() {
         let hits = Arc::new(AtomicUsize::new(0));
         let base = answering(
-            hits.clone(),
+            hits,
             "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7",
             r#"{"error":{"code":"activityLimitReached","message":"throttled"}}"#,
         );
-        let client = GraphClient::new(base, Arc::new(Always)).expect("a client");
+        let client = GraphClient::new(base, Arc::new(Always)).or_die("a client");
         let _ = block_on(client.get::<serde_json::Value>("/chats"));
         assert!(client.throttled_until().is_some());
 
@@ -514,7 +552,11 @@ mod tests {
         // the service is happy again.
         {
             let mut throttle = lock_unpoisoned(&client.throttle);
-            throttle.until = Some(Instant::now() - Duration::from_secs(1));
+            throttle.until = Some(
+                Instant::now()
+                    .checked_sub(Duration::from_secs(1))
+                    .or_die("an instant a second ago"),
+            );
         }
         client.note_success();
         assert!(client.throttled_until().is_none());

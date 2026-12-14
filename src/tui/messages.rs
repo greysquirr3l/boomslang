@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use cornichon::adapters::ratatui::bubble::{Bubble, BubbleRow, Side};
 use cornichon::adapters::ratatui::paint;
 use cornichon::adapters::ratatui::rich::styled_rows;
@@ -24,6 +24,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::api::chats::ChatMessage;
 use crate::cache::{History, Older};
 use crate::images;
+use crate::tui::fx;
 
 /// Columns to the left of other people's bubbles: the avatar's.
 const GUTTER: usize = 6;
@@ -52,7 +53,7 @@ pub struct View<'a> {
     pub loading: bool,
     pub loading_older: bool,
     /// Messages after this are new since you last looked.
-    pub divider: Option<DateTime<Utc>>,
+    pub divider: Option<Timestamp>,
     /// Your messages still on their way, oldest first, with how long
     /// each has been waiting.
     pub outbox: Vec<(&'a str, f32)>,
@@ -407,14 +408,15 @@ fn blend(over: u8, alpha: u8, under: u8) -> u8 {
 }
 
 /// A full-width rule naming the day, centred.
-fn day_rule(day: NaiveDate, view: &View<'_>) -> Vec<Span<'static>> {
-    let today = Local::now().date_naive();
+fn day_rule(day: Date, view: &View<'_>) -> Vec<Span<'static>> {
+    let today = ZonedDateTime::now().date();
+    let yesterday = today.checked_sub(jiff::Span::new().days(1)).ok();
     let label = if day == today {
         "Today".to_string()
-    } else if today.pred_opt() == Some(day) {
+    } else if yesterday == Some(day) {
         "Yesterday".to_string()
     } else {
-        day.format("%A, %-d %B %Y").to_string()
+        jiff::fmt::strtime::format("%A, %-d %B %Y", day).unwrap_or_else(|_| day.to_string())
     };
     let theme = view.theme;
     let width = view.width;
@@ -509,7 +511,7 @@ fn group_header(
     let theme = view.theme;
     let when = first
         .created_at
-        .map_or_else(String::new, |t| t.with_timezone(&Local).format("%H:%M").to_string());
+        .map_or_else(String::new, |t| fx::local_time(t, "%H:%M"));
     let badges = header_badges(group, view);
     let name_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     let time_style = Style::default().fg(theme.faint);
@@ -730,8 +732,9 @@ fn gather<'m>(messages: &'m [ChatMessage], start: usize, view: &View<'_>, divide
         let same_author = !next.is_event() && next.author_id() == key && next.author() == first.author();
         let close = matches!(
             (last_at, next.created_at),
-            (Some(a), Some(b)) if (b - a).num_minutes() < GROUP_MINUTES
-                && a.with_timezone(&Local).date_naive() == b.with_timezone(&Local).date_naive()
+            (Some(a), Some(b)) if (b - a).as_secs() / 60 < GROUP_MINUTES
+                && a.to_zoned_datetime(TimeZone::system()).date()
+                    == b.to_zoned_datetime(TimeZone::system()).date()
         );
         let crosses_divider = view.divider.is_some_and(|from| {
             !divider_drawn
@@ -757,9 +760,9 @@ const REPLIES_SHOWN: usize = 2;
 /// picked thread shows every reply; the others show their latest few.
 fn draw_threads(out: &mut Rendered, history: &History, view: &View<'_>) {
     let theme = view.theme;
-    let mut last_day: Option<NaiveDate> = None;
+    let mut last_day: Option<Date> = None;
     for root in &history.messages {
-        if let Some(day) = root.created_at.map(|t| t.with_timezone(&Local).date_naive())
+        if let Some(day) = root.created_at.map(|t| t.to_zoned_datetime(TimeZone::system()).date())
             && last_day != Some(day)
         {
             out.blank();
@@ -834,14 +837,14 @@ pub fn render(view: &View<'_>) -> Rendered {
         return out;
     }
 
-    let mut last_day: Option<NaiveDate> = None;
+    let mut last_day: Option<Date> = None;
     let mut divider_drawn = false;
     let messages = &history.messages;
     let mut i = 0;
     while let Some(message) = messages.get(i) {
-        let at = message.created_at.map(|t| t.with_timezone(&Local));
+        let at = message.created_at.map(|t| t.to_zoned_datetime(TimeZone::system()));
 
-        if let Some(day) = at.map(|t| t.date_naive())
+        if let Some(day) = at.map(|t| t.date())
             && last_day != Some(day)
         {
             out.blank();
@@ -886,7 +889,7 @@ pub fn render(view: &View<'_>) -> Rendered {
 mod tests {
     use std::sync::OnceLock;
 
-    use chrono::TimeZone;
+    use jiff::civil;
 
     use super::*;
     use crate::api::chats::{IdentitySet, MessageBody, Reaction, User};
@@ -895,7 +898,11 @@ mod tests {
     fn message(id: &str, author: &str, minute: u32, html: &str) -> ChatMessage {
         ChatMessage {
             id: id.into(),
-            created_at: Utc.with_ymd_and_hms(2026, 12, 9, 20, minute, 0).single(),
+            created_at: civil::date(2026, 12, 9)
+                .at(20, i8::try_from(minute).unwrap_or(0), 0, 0)
+                .to_zoned_datetime(TimeZone::UTC)
+                .map(|z| z.timestamp())
+                .ok(),
             kind: Some("message".into()),
             from: Some(IdentitySet {
                 user: Some(User {
@@ -1212,7 +1219,11 @@ mod tests {
         ]);
         let glow = HashMap::new();
         let mut v = view(&h, &glow, 60);
-        v.divider = Utc.with_ymd_and_hms(2026, 12, 9, 20, 7, 30).single();
+        v.divider = civil::date(2026, 12, 9)
+            .at(20, 7, 30, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .map(|z| z.timestamp())
+            .ok();
         let rows = text(&render(&v));
         let divider = rows.iter().position(|r| r.contains("NEW"));
         let old = rows.iter().position(|r| r.contains("old"));

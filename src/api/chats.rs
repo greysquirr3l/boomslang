@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::api::channels::{Channel, ChannelRef, Team};
@@ -22,7 +22,7 @@ pub struct Chat {
     pub last_message: Option<ChatMessage>,
     /// When anything in the chat last changed, a new message included.
     #[serde(rename = "lastUpdatedDateTime", default)]
-    pub last_updated: Option<DateTime<Utc>>,
+    pub last_updated: Option<Timestamp>,
     /// What the signed-in person has seen of the chat.
     #[serde(default)]
     pub viewpoint: Option<Viewpoint>,
@@ -38,12 +38,12 @@ pub struct Chat {
 }
 
 /// The caller's own view of a chat.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Viewpoint {
     /// The newest message Teams has recorded as read, on any device.
     #[serde(rename = "lastMessageReadDateTime", default)]
-    pub last_read: Option<DateTime<Utc>>,
+    pub last_read: Option<Timestamp>,
     /// Whether the signed-in person has hidden the chat. Teams shows it
     /// again by itself when a message is sent in it.
     #[serde(default)]
@@ -75,9 +75,14 @@ pub struct ChatMember {
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub id: String,
+    /// The chat the message is in, when it came from the delta query.
+    ///
+    /// Graph calls this `chatId`.
+    #[serde(rename = "chatId", default)]
+    pub chat_id: Option<String>,
     /// Graph calls this `createdDateTime`.
     #[serde(rename = "createdDateTime", default)]
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
     #[serde(default)]
     pub from: Option<IdentitySet>,
     #[serde(default)]
@@ -89,12 +94,12 @@ pub struct ChatMessage {
     pub web_url: Option<String>,
     /// Set when the message was deleted; the body is then empty.
     #[serde(rename = "deletedDateTime", default)]
-    pub deleted_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<Timestamp>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     /// Set when the text was edited after sending.
     #[serde(rename = "lastEditedDateTime", default)]
-    pub edited_at: Option<DateTime<Utc>>,
+    pub edited_at: Option<Timestamp>,
     /// `normal`, `high` or `urgent`.
     #[serde(default)]
     pub importance: Option<String>,
@@ -128,7 +133,7 @@ pub struct Attachment {
     pub name: Option<String>,
     /// Where the file itself is.
     ///
-    /// Teams keeps the files in a chat in OneDrive or SharePoint, under
+    /// Teams keeps the files in a chat in `OneDrive` or `SharePoint`, under
     /// a folder called \"Microsoft Teams Chat Files\", and this is
     /// where they live. It is a link a browser opens, because the
     /// person's own session is what signs them in.
@@ -143,10 +148,7 @@ impl Attachment {
     /// Whether this attachment is a file, rather than a card, a tab or
     /// a quoted reply.
     pub fn is_file(&self) -> bool {
-        matches!(
-            self.content_type.as_deref(),
-            Some("reference") | Some("file")
-        )
+        matches!(self.content_type.as_deref(), Some("reference" | "file"))
     }
 }
 
@@ -556,7 +558,7 @@ impl Chat {
     }
 
     /// When the chat last saw a message, for ordering and unread state.
-    pub fn last_activity(&self) -> Option<DateTime<Utc>> {
+    pub fn last_activity(&self) -> Option<Timestamp> {
         self.last_message
             .as_ref()
             .and_then(|m| m.created_at)
@@ -565,7 +567,7 @@ impl Chat {
 
     /// Whether there is something newer than `seen_locally` and than what
     /// Teams recorded as read. A message of your own is never unread.
-    pub fn is_unread(&self, seen_locally: Option<DateTime<Utc>>, me: Option<&str>) -> bool {
+    pub fn is_unread(&self, seen_locally: Option<Timestamp>, me: Option<&str>) -> bool {
         let Some(activity) = self.last_activity() else {
             return false;
         };
@@ -669,6 +671,18 @@ impl Chat {
             names.join(", ")
         }
     }
+}
+
+/// A round of changed messages, and the cursor to the next round.
+///
+/// The delta query answers with the messages that changed in every chat
+/// the person is in, and with a link that remembers where it got to.
+#[derive(Debug, Clone, Default)]
+pub struct DeltaRound {
+    /// The messages that changed.
+    pub messages: Vec<ChatMessage>,
+    /// The link to the next round, when the round is done.
+    pub cursor: Option<String>,
 }
 
 /// One page of a chat's messages, newest first, and the link to the
@@ -803,6 +817,50 @@ struct HideBody<'a> {
     user: &'a UserIdentity,
 }
 
+/// The body of a request that marks a chat read for the person.
+#[derive(Serialize)]
+struct MarkReadBody<'a> {
+    user: &'a UserIdentity,
+}
+
+/// The body of a request that sets or takes back a reaction.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReactionBody {
+    /// Graph wants the reaction as the character itself: `👍`.
+    reaction_type: String,
+}
+
+/// One page of a delta round: the messages, the link to the rest of
+/// the round, and the link to the round after it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeltaPage {
+    #[serde(default)]
+    value: Vec<ChatMessage>,
+    #[serde(rename = "@odata.nextLink", default)]
+    next_link: Option<String>,
+    #[serde(rename = "@odata.deltaLink", default)]
+    delta_link: Option<String>,
+}
+
+/// The body of a reply that quotes other messages.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QuoteReplyBody<'a> {
+    /// The messages being quoted.
+    message_ids: &'a [String],
+    /// The reply itself.
+    reply_message: QuoteReplyMessage<'a>,
+}
+
+/// The message a quote reply carries.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QuoteReplyMessage<'a> {
+    body: &'a OutgoingBody,
+}
+
 /// Chat operations. Each one maps onto a documented Graph endpoint.
 pub struct Chats<'a> {
     graph: &'a GraphClient,
@@ -871,6 +929,156 @@ impl<'a> Chats<'a> {
             .await
     }
 
+    /// `POST /chats/{chat-id}/markChatReadForUser` — tell Graph that
+    /// the chat has been read, so the other devices show it read too.
+    ///
+    /// This is a beta endpoint. Microsoft says the beta APIs are subject
+    /// to change and are not supported in production use, so this is
+    /// opt-in. It needs `Chat.ReadWrite`, which the sign-in already
+    /// asks for, and it answers with no content.
+    pub async fn mark_read(&self, chat_id: &str, user: &UserIdentity) -> Result<()> {
+        let body = MarkReadBody { user };
+        self.graph
+            .post_no_content(&format!("/chats/{chat_id}/markChatReadForUser"), &body)
+            .await
+    }
+
+    /// `POST /chats/{chat-id}/messages/{message-id}/setReaction` — react
+    /// to a message.
+    ///
+    /// Graph wants the reaction as the character itself: `👍`. Needs
+    /// `Chat.ReadWrite` and `ChatMessage.Send`, which the sign-in
+    /// already asks for.
+    pub async fn set_reaction(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        reaction: &str,
+    ) -> Result<()> {
+        let body = ReactionBody {
+            reaction_type: reaction.to_string(),
+        };
+        self.graph
+            .post_no_content(
+                &format!("/chats/{chat_id}/messages/{message_id}/setReaction"),
+                &body,
+            )
+            .await
+    }
+
+    /// `POST /chats/{chat-id}/messages/{message-id}/unsetReaction` — take
+    /// a reaction back.
+    pub async fn unset_reaction(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        reaction: &str,
+    ) -> Result<()> {
+        let body = ReactionBody {
+            reaction_type: reaction.to_string(),
+        };
+        self.graph
+            .post_no_content(
+                &format!("/chats/{chat_id}/messages/{message_id}/unsetReaction"),
+                &body,
+            )
+            .await
+    }
+
+    /// `POST /users/{user-id}/chats/{chat-id}/messages/{message-id}/softDelete`
+    /// — delete a message.
+    ///
+    /// The person is in the path, because Graph wants to know whose
+    /// message it is. Needs `Chat.ReadWrite`. The message is not gone
+    /// for good: Graph keeps it for a while, and `undo_delete` brings
+    /// it back.
+    pub async fn delete_message(
+        &self,
+        user_id: &str,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Result<()> {
+        self.graph
+            .post_nothing(&format!(
+                "/users/{user_id}/chats/{chat_id}/messages/{message_id}/softDelete"
+            ))
+            .await
+    }
+
+    /// `POST /users/{user-id}/chats/{chat-id}/messages/{message-id}/undoSoftDelete`
+    /// — bring a deleted message back.
+    pub async fn undo_delete(&self, user_id: &str, chat_id: &str, message_id: &str) -> Result<()> {
+        self.graph
+            .post_nothing(&format!(
+                "/users/{user_id}/chats/{chat_id}/messages/{message_id}/undoSoftDelete"
+            ))
+            .await
+    }
+
+    /// `GET /users/{user-id}/chats/getAllMessages/delta` — the messages
+    /// that changed in every chat the person is in.
+    ///
+    /// The cursor is the link the last round ended with. Without one
+    /// this is the first round, and it asks only for what changed from
+    /// now on: the older messages are fetched a chat at a time, which
+    /// is what the cache is built from.
+    ///
+    /// A round can run to several pages; all of them are read, so the
+    /// cursor that comes back is the one for the next round.
+    ///
+    /// This is an application-only query: it needs an app token with
+    /// `Chat.Read.All`, not the person's own token.
+    pub async fn delta(&self, user_id: &str, cursor: Option<&str>) -> Result<DeltaRound> {
+        let mut path = cursor.map_or_else(
+            || {
+                let since = format!("{:.3}", Timestamp::now());
+                format!(
+                    "/users/{user_id}/chats/getAllMessages/delta?$filter=lastModifiedDateTime gt {since}"
+                )
+            },
+            ToString::to_string,
+        );
+        let mut messages = Vec::new();
+        let mut next_cursor = None;
+        loop {
+            let page: DeltaPage = self.graph.get(&path).await?;
+            messages.extend(page.value);
+            // The cursor arrives with the last page of the round; a
+            // round that is not finished has a link to the rest of it
+            // instead.
+            next_cursor = page.delta_link.or(next_cursor);
+            match page.next_link {
+                Some(next) => path = next,
+                None => break,
+            }
+        }
+        Ok(DeltaRound {
+            messages,
+            cursor: next_cursor,
+        })
+    }
+
+    /// `POST /chats/{chat-id}/messages/replyWithQuote` — reply, quoting
+    /// the messages named.
+    ///
+    /// The quoted messages are named by id, and the reply itself is an
+    /// ordinary message body. Graph puts the quote into the reply when
+    /// it comes back.
+    pub async fn reply_with_quote(
+        &self,
+        chat_id: &str,
+        message_ids: &[String],
+        body: &OutgoingBody,
+    ) -> Result<ChatMessage> {
+        let body = QuoteReplyBody {
+            message_ids,
+            reply_message: QuoteReplyMessage { body },
+        };
+        self.graph
+            .post(&format!("/chats/{chat_id}/messages/replyWithQuote"), &body)
+            .await
+    }
+
     /// `DELETE /chats/{chat-id}/members/{membership-id}` — with the
     /// signed-in person's own membership, leave the chat. Needs
     /// `ChatMember.ReadWrite`, which takes an administrator's consent.
@@ -892,6 +1100,20 @@ impl<'a> Chats<'a> {
                 NewChatMember::owner(my_id),
                 NewChatMember::owner(their_id),
             ],
+        };
+        self.graph.post("/chats", &body).await
+    }
+
+    /// `POST /chats` — start a chat with several people.
+    ///
+    /// Graph takes the person asking and the people they name, and
+    /// makes a group chat of them. Needs `Chat.Create`.
+    pub async fn create_group(&self, my_id: &str, their_ids: &[String]) -> Result<Chat> {
+        let mut members = vec![NewChatMember::owner(my_id)];
+        members.extend(their_ids.iter().map(|id| NewChatMember::owner(id)));
+        let body = CreateChatBody {
+            chat_type: "group",
+            members,
         };
         self.graph.post("/chats", &body).await
     }
@@ -958,7 +1180,12 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+
+    use crate::auth::lock_unpoisoned;
+    use crate::testkit::OrDie;
 
     fn message(content: &str, content_type: &str) -> ChatMessage {
         ChatMessage {
@@ -1081,8 +1308,8 @@ mod tests {
 
         let message: ChatMessage = serde_json::from_str(raw)?;
         assert_eq!(
-            message.created_at.map(|at| at.to_rfc3339()),
-            Some("2026-12-10T21:03:27.417+00:00".to_string())
+            message.created_at.map(|at| at.to_string()),
+            Some("2026-12-10T21:03:27.417Z".to_string())
         );
         assert_eq!(message.text(), "hi");
         Ok(())
@@ -1188,7 +1415,7 @@ mod tests {
             "name": "plan.pdf",
             "contentUrl": "https://contoso.sharepoint.com/personal/x/Documents/plan.pdf"
         }"#;
-        let attachment: Attachment = serde_json::from_str(json).expect("the attachment parses");
+        let attachment: Attachment = serde_json::from_str(json).or_die("the attachment parses");
         assert!(attachment.is_file());
         assert_eq!(
             attachment.content_url.as_deref(),
@@ -1351,5 +1578,320 @@ mod tests {
             ..Chat::default()
         };
         assert_eq!(chat.label(), "chat 01234567");
+    }
+
+    /// A bearer that always answers, for the test server to be asked by.
+    struct Always;
+
+    impl crate::auth::BearerSource for Always {
+        fn bearer(&self) -> crate::auth::CredentialFuture<'_> {
+            Box::pin(async move {
+                Ok(crate::auth::AccessToken::new(
+                    crate::auth::Redacted::new("token".to_string()),
+                    crate::auth::Audience::parse("https://graph.microsoft.com")?,
+                    Timestamp::now(),
+                ))
+            })
+        }
+    }
+
+    /// Runs a future to its end, on a runtime of its own.
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .or_die("a runtime")
+            .block_on(future)
+    }
+
+    /// A server on the loopback that records what it was asked, and
+    /// answers with the given body.
+    fn recording(body: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+        let answer = body.to_string();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let sink = asked.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").or_die("a port to bind");
+        let port = listener.local_addr().or_die("an address").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                // The request is whole when the body has arrived.
+                while !whole(&request) {
+                    let read = std::io::Read::read(&mut stream, &mut chunk).unwrap_or(0);
+                    let Some(piece) = chunk.get(..read) else {
+                        break;
+                    };
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(piece);
+                }
+                let request = String::from_utf8_lossy(&request).to_string();
+                lock_unpoisoned(&sink).push(request);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                    answer.len()
+                );
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                let _ = std::io::Write::flush(&mut stream);
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), asked)
+    }
+
+    /// A server on the loopback that answers a delta round: the first
+    /// request gets a link to the rest of the round, the second the
+    /// cursor for the round after it.
+    fn delta_server() -> (String, Arc<Mutex<Vec<String>>>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let sink = asked.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").or_die("a port to bind");
+        let port = listener.local_addr().or_die("an address").port();
+        let base = format!("http://127.0.0.1:{port}");
+        let host = base.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                while !whole(&request) {
+                    let read = std::io::Read::read(&mut stream, &mut chunk).unwrap_or(0);
+                    let Some(piece) = chunk.get(..read) else {
+                        break;
+                    };
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(piece);
+                }
+                let request = String::from_utf8_lossy(&request).to_string();
+                let seen = lock_unpoisoned(&sink).len();
+                lock_unpoisoned(&sink).push(request);
+                let body = if seen == 0 {
+                    // The first page of the round: there is more of it.
+                    format!(
+                        r#"{{"@odata.nextLink":"{host}/next","value":[{{"id":"m1","chatId":"c1"}}]}}"#
+                    )
+                } else {
+                    // The last page: the cursor for the round after it.
+                    format!(
+                        r#"{{"@odata.deltaLink":"{host}/cursor","value":[{{"id":"m2","chatId":"c2"}}]}}"#
+                    )
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                let _ = std::io::Write::flush(&mut stream);
+            }
+        });
+        (base, asked)
+    }
+
+    #[test]
+    fn a_delta_round_is_read_to_the_end_and_keeps_the_cursor() {
+        let (base, asked) = delta_server();
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        let round = block_on(chats.delta("me", None)).or_die("the round is read");
+
+        // Both pages of the round are read.
+        assert_eq!(round.messages.len(), 2);
+        let first = round.messages.first().or_die("the first message");
+        assert_eq!(first.id, "m1");
+        assert_eq!(first.chat_id.as_deref(), Some("c1"));
+        // The cursor is the link to the next round.
+        assert!(
+            round.cursor.as_deref().is_some_and(|c| c.ends_with("/cursor")),
+            "{:?}",
+            round.cursor
+        );
+
+        let requests = {
+            let asked = lock_unpoisoned(&asked);
+            asked.clone()
+        };
+        assert_eq!(requests.len(), 2);
+        // The first round asks only for what changed from now on.
+        let first_request = requests.first().or_die("the first request");
+        assert!(
+            first_request.starts_with("GET /users/me/chats/getAllMessages/delta?"),
+            "{first_request}"
+        );
+        assert!(
+            first_request.contains("lastModifiedDateTime"),
+            "{first_request}"
+        );
+        // The rest of the round is asked for by the link it gave.
+        let second_request = requests.get(1).or_die("the second request");
+        assert!(second_request.starts_with("GET /next "), "{second_request}");
+    }
+
+    #[test]
+    fn a_delta_round_with_a_cursor_asks_for_the_cursor() {
+        let (base, asked) = delta_server();
+        let cursor = format!("{base}/cursor");
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        block_on(chats.delta("me", Some(&cursor))).or_die("the round is read");
+
+        let request = {
+            let asked = lock_unpoisoned(&asked);
+            asked.first().cloned().or_die("a request")
+        };
+        assert!(request.starts_with("GET /cursor "), "{request}");
+    }
+
+    /// Whether the request read so far is the whole one: the headers,
+    /// and the body they promised.
+    fn whole(request: &[u8]) -> bool {
+        let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let Some(headers) = request.get(..at).map(String::from_utf8_lossy) else {
+            return false;
+        };
+        let length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    value.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        request.len() >= at + 4 + length
+    }
+
+    /// The request the server was asked, the first one.
+    fn first_request(asked: &Arc<Mutex<Vec<String>>>) -> String {
+        let asked = lock_unpoisoned(asked);
+        asked.first().cloned().or_die("a request")
+    }
+
+    #[test]
+    fn a_read_receipt_is_a_post_to_the_chat() {
+        let (base, asked) = recording("");
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        let user = UserIdentity {
+            id: "me".into(),
+            tenant_id: "t1".into(),
+        };
+        block_on(chats.mark_read("c1", &user)).or_die("the receipt is sent");
+
+        let request = first_request(&asked);
+        assert!(
+            request.starts_with("POST /chats/c1/markChatReadForUser "),
+            "{request}"
+        );
+        assert!(
+            request.contains(r#"{"user":{"id":"me","tenantId":"t1"}}"#),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_reaction_is_a_post_to_the_message() {
+        let (base, asked) = recording("");
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        block_on(chats.set_reaction("c1", "m1", "👍")).or_die("the reaction is sent");
+
+        let request = first_request(&asked);
+        assert!(
+            request.starts_with("POST /chats/c1/messages/m1/setReaction "),
+            "{request}"
+        );
+        assert!(request.contains(r#"{"reactionType":"👍"}"#), "{request}");
+    }
+
+    #[test]
+    fn a_reaction_can_be_taken_back() {
+        let (base, asked) = recording("");
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        block_on(chats.unset_reaction("c1", "m1", "👍")).or_die("the reaction is taken back");
+
+        let request = first_request(&asked);
+        assert!(
+            request.starts_with("POST /chats/c1/messages/m1/unsetReaction "),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_deletion_names_the_person_the_message_is() {
+        let (base, asked) = recording("");
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        block_on(chats.delete_message("me", "c1", "m1")).or_die("the message is deleted");
+
+        let request = first_request(&asked);
+        assert!(
+            request.starts_with("POST /users/me/chats/c1/messages/m1/softDelete "),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_deleted_message_can_be_brought_back() {
+        let (base, asked) = recording("");
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        block_on(chats.undo_delete("me", "c1", "m1")).or_die("the message comes back");
+
+        let request = first_request(&asked);
+        assert!(
+            request.starts_with("POST /users/me/chats/c1/messages/m1/undoSoftDelete "),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_quote_reply_names_the_messages_it_quotes() {
+        let (base, asked) = recording(r#"{"id":"m2"}"#);
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        let body = OutgoingBody {
+            content_type: Some("text".to_string()),
+            content: "on it".to_string(),
+        };
+        block_on(chats.reply_with_quote("c1", &["m1".to_string()], &body)).or_die("the reply is sent");
+
+        let request = first_request(&asked);
+        assert!(
+            request.starts_with("POST /chats/c1/messages/replyWithQuote "),
+            "{request}"
+        );
+        assert!(request.contains(r#""messageIds":["m1"]"#), "{request}");
+        assert!(
+            request.contains(r#""replyMessage":{"body":{"contentType":"text","content":"on it"}}"#),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn a_group_chat_names_everyone_in_it() {
+        let (base, asked) = recording(r#"{"id":"c2"}"#);
+        let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
+        let chats = Chats::new(&graph, 50);
+        let chat = block_on(chats.create_group(
+            "me",
+            &["u1".to_string(), "u2".to_string()],
+        ))
+        .or_die("the chat is made");
+        assert_eq!(chat.id, "c2");
+
+        let request = first_request(&asked);
+        assert!(request.starts_with("POST /chats "), "{request}");
+        assert!(request.contains(r#""chatType":"group""#), "{request}");
+        assert!(request.contains("users('u1')"), "{request}");
+        assert!(request.contains("users('u2')"), "{request}");
     }
 }
