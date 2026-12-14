@@ -11,6 +11,7 @@ use crate::api::chats::{
 };
 use crate::api::files::Files;
 use crate::api::graph::GraphClient;
+use crate::api::photos::Photos;
 use crate::api::presence::{Presence, UserPresence};
 use crate::api::search::{MessageHit, Person, Search};
 use crate::auth::app_token::AppTokenSource;
@@ -331,6 +332,16 @@ impl TeamsClient {
     /// [`Error::Api`] when Graph refuses.
     pub async fn search_messages(&self, query: &str) -> Result<Vec<MessageHit>> {
         Search::new(&self.beta_graph).messages(query).await
+    }
+
+    /// The picture of a person, as the bytes of the image.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Graph refuses, which is what happens for
+    /// a person who has no picture.
+    pub async fn avatar_bytes(&self, user_id: &str) -> Result<Vec<u8>> {
+        Photos::new(&self.graph).photo(user_id).await
     }
 
     /// The events between two moments.

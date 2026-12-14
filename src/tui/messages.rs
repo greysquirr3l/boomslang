@@ -41,6 +41,9 @@ const MAX_PICTURE_ROWS: usize = 12;
 /// The character that draws the upper half of a cell.
 const HALF_BLOCK: &str = "▀";
 
+/// How wide a picture of a person is drawn, in cells.
+const AVATAR_COLS: usize = 4;
+
 /// What the pane needs to draw a conversation.
 pub struct View<'a> {
     pub history: Option<&'a History>,
@@ -67,6 +70,8 @@ pub struct View<'a> {
     pub selected_thread: Option<&'a str>,
     /// The pictures already fetched.
     pub images: &'a images::Cache,
+    /// The pictures of the people in the chat, when they have arrived.
+    pub avatars: &'a images::Cache,
     /// How much colour the terminal can show.
     pub depth: ColorDepth,
     /// How pictures are drawn.
@@ -497,6 +502,32 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.width()).sum()
 }
 
+/// The avatar of a person: their picture when it has arrived, and the
+/// initials of their name when it has not.
+///
+/// The picture is drawn as a row of half blocks: each cell holds the
+/// two pixels it covers, the upper one in the foreground and the lower
+/// one in the background. It is a small picture, but it is theirs.
+fn avatar_spans(view: &View<'_>, message: &ChatMessage, color: Color) -> Vec<Span<'static>> {
+    if let Some(url) = message.author_photo()
+        && let Some(thumb) = view.avatars.get(&url)
+    {
+        return images::cells(thumb, AVATAR_COLS, 1)
+            .into_iter()
+            .flatten()
+            .map(|(top, bottom)| {
+                Span::styled(
+                    HALF_BLOCK,
+                    Style::default()
+                        .fg(pixel_color(top, view.depth, Color::Reset))
+                        .bg(pixel_color(bottom, view.depth, Color::Reset)),
+                )
+            })
+            .collect();
+    }
+    paint::avatar(&message.author(), color, Color::Reset)
+}
+
 /// The header over a bubble: avatar, name and time on the left for other
 /// people; time and "you" on the right for you. `indent` moves it in with
 /// the bubble under it, as for a reply in a thread, which also keeps
@@ -528,11 +559,11 @@ fn group_header(
         spans
     } else {
         let author = first.author();
-        let name = if mine { "you".to_string() } else { author.clone() };
+        let name = if mine { "you".to_string() } else { author };
         let when = format!("  {when}");
         let room = view.width.saturating_sub(GUTTER + indent + when.width());
         let mut spans = vec![Span::raw(" ".repeat(1 + indent))];
-        spans.extend(paint::avatar(&author, color, Color::Reset));
+        spans.extend(avatar_spans(view, first, color));
         spans.push(Span::raw(" "));
         spans.push(Span::styled(truncate(&name, room), name_style));
         spans.push(Span::styled(when, time_style));
@@ -889,6 +920,10 @@ pub fn render(view: &View<'_>) -> Rendered {
 mod tests {
     use std::sync::OnceLock;
 
+    /// The pictures of the people in the chat, for the length of the
+    /// test run.
+    static AVATARS: OnceLock<images::Cache> = OnceLock::new();
+
     use jiff::civil;
 
     use super::*;
@@ -922,13 +957,14 @@ mod tests {
     fn view<'a>(history: &'a History, glow: &'a HashMap<String, f32>, width: usize) -> View<'a> {
         static CACHE: OnceLock<images::Cache> = OnceLock::new();
         let cache = CACHE.get_or_init(images::Cache::default);
-        view_with(history, glow, cache, width)
+        view_with(history, glow, cache, AVATARS.get_or_init(images::Cache::default), width)
     }
 
     fn view_with<'a>(
         history: &'a History,
         glow: &'a HashMap<String, f32>,
         cache: &'a images::Cache,
+        avatars: &'a images::Cache,
         width: usize,
     ) -> View<'a> {
         View {
@@ -948,6 +984,7 @@ mod tests {
             threads: false,
             selected_thread: None,
             images: cache,
+            avatars,
             depth: ColorDepth::TrueColor,
             picture_mode: images::Pictures::Both,
             failed: failed(),
@@ -985,6 +1022,21 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_of_a_person_is_drawn_when_it_has_arrived() {
+        let h = history(vec![message("1", "Steven Baker", 7, "<p>hello</p>")]);
+        let glow = HashMap::new();
+        let cache = images::Cache::default();
+        let mut avatars = images::Cache::default();
+        avatars.put(
+            "/users/Steven Baker/photo/$value",
+            images::Thumb::solid(4, 2, [10, 20, 30, 255]),
+            None,
+        );
+        let rows = text(&render(&view_with(&h, &glow, &cache, &avatars, 60)));
+        assert!(rows.join("\n").contains(HALF_BLOCK), "{rows:#?}");
+    }
+
+    #[test]
     fn a_picture_is_drawn_where_the_placeholder_was() {
         let url = "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc";
         let body = format!("<p>look at this</p><p><img src=\"{url}\"></p>");
@@ -996,7 +1048,7 @@ mod tests {
             images::Thumb::solid(4, 2, [10, 20, 30, 255]),
             None,
         );
-        let rows = text(&render(&view_with(&h, &glow, &cache, 60)));
+        let rows = text(&render(&view_with(&h, &glow, &cache, AVATARS.get_or_init(images::Cache::default), 60)));
         let drawn = rows.iter().filter(|row| row.contains(HALF_BLOCK)).count();
         assert!(drawn > 0, "{rows:#?}");
         // The placeholder is gone, and what was said is still there.
@@ -1016,7 +1068,7 @@ mod tests {
             images::Thumb::solid(4, 2, [10, 20, 30, 255]),
             Some("file:///tmp/picture.png".to_string()),
         );
-        let rendered = render(&view_with(&h, &glow, &cache, 60));
+        let rendered = render(&view_with(&h, &glow, &cache, AVATARS.get_or_init(images::Cache::default), 60));
         let rows = text(&rendered);
         // The picture is still drawn, and there is a way to see it
         // properly as well.
@@ -1077,7 +1129,7 @@ mod tests {
             images::Thumb::solid(4, 2, [10, 20, 30, 255]),
             Some("file:///tmp/picture.png".to_string()),
         );
-        let mut v = view_with(&h, &glow, &cache, 60);
+        let mut v = view_with(&h, &glow, &cache, AVATARS.get_or_init(images::Cache::default), 60);
         v.picture_mode = images::Pictures::Link;
         let rendered = render(&v);
         let rows = text(&rendered);
@@ -1102,7 +1154,7 @@ mod tests {
         let h = history(vec![message("1", "Steven Baker", 7, &body)]);
         let glow = HashMap::new();
         let cache = images::Cache::default();
-        let rows = text(&render(&view_with(&h, &glow, &cache, 60)));
+        let rows = text(&render(&view_with(&h, &glow, &cache, AVATARS.get_or_init(images::Cache::default), 60)));
         assert!(rows.join("\n").contains("fetching the picture"), "{rows:#?}");
     }
 

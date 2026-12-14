@@ -217,6 +217,10 @@ enum AppEvent {
     Image(String, Thumb, Option<String>),
     /// A picture could not be fetched.
     ImageFailed(String),
+    /// The picture of a person finished downloading.
+    Avatar(String, Thumb),
+    /// The picture of a person could not be fetched.
+    AvatarFailed(String),
     /// The messages that changed in every chat.
     Delta(DeltaRound),
     /// The delta query was refused; the chat's own page is fetched now.
@@ -750,6 +754,8 @@ struct Ctx {
     sync_read_state: bool,
     /// Whether to ask Graph, in one call, what changed in every chat.
     delta_messages: bool,
+    /// Whether to fetch the pictures of the people in the chat.
+    avatars: bool,
 }
 
 impl Ctx {
@@ -874,6 +880,7 @@ async fn run_tui(config: Config) -> Result<()> {
         sections_path,
         sync_read_state: config.ui.sync_read_state,
         delta_messages: config.ui.delta_messages,
+        avatars: config.ui.avatars,
     };
     spawn_me(client.clone(), ctx.tx.clone());
     ctx.refresh();
@@ -903,6 +910,7 @@ async fn run_demo(config: &Config) -> Result<()> {
         // There is no Graph behind the demo, so there is nothing to tell.
         sync_read_state: false,
         delta_messages: false,
+        avatars: false,
     };
     event_loop(app, &ctx, rx, DEMO_CHATTER, config).await
 }
@@ -1033,6 +1041,7 @@ async fn event_loop(
             mouse_on = app.mouse;
         }
         request_images(&mut app, ctx);
+        request_avatars(&mut app, ctx);
         sync_read_state(&mut app, ctx);
         if app.should_quit {
             break Ok(());
@@ -2465,15 +2474,10 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.remove_chat(&chat_id);
             app.toast(ToastKind::Success, format!("Left {label}"), "");
         }
-        AppEvent::Image(url, thumb, link) => {
-            app.image_loading.remove(&url);
-            app.image_failed.remove(&url);
-            app.images.put(&url, thumb, link);
-        }
-        AppEvent::ImageFailed(url) => {
-            app.image_loading.remove(&url);
-            app.image_failed.insert(url);
-        }
+        AppEvent::Image(url, thumb, link) => picture_arrived(app, url, Some((thumb, link))),
+        AppEvent::ImageFailed(url) => picture_arrived(app, url, None),
+        AppEvent::Avatar(url, thumb) => avatar_arrived(app, url, Some(thumb)),
+        AppEvent::AvatarFailed(url) => avatar_arrived(app, url, None),
         AppEvent::Delta(round) => delta_arrived(app, round),
         AppEvent::DeltaRefused => {
             // The delta query needs an app token with a permission the
@@ -2500,6 +2504,28 @@ fn apply_event(app: &mut App, event: AppEvent) {
             app.busy = false;
             app.fail(message);
         }
+    }
+}
+
+/// A picture in a message arrived, or did not.
+fn picture_arrived(app: &mut App, url: String, thumb: Option<(Thumb, Option<String>)>) {
+    app.image_loading.remove(&url);
+    if let Some((thumb, link)) = thumb {
+        app.image_failed.remove(&url);
+        app.images.put(&url, thumb, link);
+    } else {
+        app.image_failed.insert(url);
+    }
+}
+
+/// The picture of a person arrived, or did not.
+fn avatar_arrived(app: &mut App, url: String, thumb: Option<Thumb>) {
+    app.avatar_loading.remove(&url);
+    if let Some(thumb) = thumb {
+        app.avatar_failed.remove(&url);
+        app.avatars.put(&url, thumb, None);
+    } else {
+        app.avatar_failed.insert(url);
     }
 }
 
@@ -2596,6 +2622,62 @@ fn request_images(app: &mut App, ctx: &Ctx) {
                     Err(_) => AppEvent::ImageFailed(url),
                 },
                 Err(_) => AppEvent::ImageFailed(url),
+            };
+            let _ = tx.send(event);
+        });
+    }
+}
+
+/// Fetch the pictures of the people in the open chat.
+///
+/// The picture of a person is wanted every time their name is drawn,
+/// so it is fetched in the background and kept. A person who has no
+/// picture is asked for once and not again.
+fn request_avatars(app: &mut App, ctx: &Ctx) {
+    if !ctx.avatars {
+        return;
+    }
+    let Some(client) = ctx.client.clone() else {
+        return;
+    };
+    let Some(chat_id) = app.selected_chat_id() else {
+        return;
+    };
+    let Some(history) = app.selected_history() else {
+        return;
+    };
+    let count = history.messages.len();
+    if app.avatar_scan.as_ref() == Some(&(chat_id.clone(), count)) {
+        // Nothing new to look at since the last time round.
+        return;
+    }
+    let mut ids: Vec<String> = history
+        .messages
+        .iter()
+        .filter_map(boomslang::api::chats::ChatMessage::author_id)
+        .map(ToString::to_string)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    app.avatar_scan = Some((chat_id, count));
+    for id in ids {
+        let url = boomslang::api::photos::photo_url(&id);
+        if app.avatars.get(&url).is_some()
+            || app.avatar_loading.contains(&url)
+            || app.avatar_failed.contains(&url)
+        {
+            continue;
+        }
+        app.avatar_loading.insert(url.clone());
+        let tx = ctx.tx.clone();
+        let client = client.clone();
+        tokio::spawn(async move {
+            let event = match client.avatar_bytes(&id).await {
+                Ok(bytes) => match boomslang::images::decode(&bytes) {
+                    Ok(thumb) => AppEvent::Avatar(url, thumb),
+                    Err(_) => AppEvent::AvatarFailed(url),
+                },
+                Err(_) => AppEvent::AvatarFailed(url),
             };
             let _ = tx.send(event);
         });
@@ -3012,6 +3094,7 @@ mod tests {
             sections_path: None,
             sync_read_state: false,
             delta_messages: false,
+            avatars: false,
         };
         assert!(dispatch(Action::ToggleHidden, &ctx, &mut app).is_ok());
         assert!(app.chats().iter().any(|c| c.id == "ch-general" && !c.is_hidden()));
