@@ -362,6 +362,23 @@ fn reveal_focus(app: &mut App, messages: &[(usize, String)], total: usize, heigh
     reveal_row(app, row, total, height);
 }
 
+/// Put the cursor on the newest message of a chat that has just been
+/// opened, so that it is on something from the first frame.
+fn focus_newest(app: &mut App) {
+    if app.focused.is_some() {
+        return;
+    }
+    let Some(id) = app
+        .selected_chat()
+        .and_then(|chat| app.cache.history(&chat.id))
+        .and_then(|history| history.messages.last())
+        .map(|message| message.id.clone())
+    else {
+        return;
+    };
+    app.focused = Some(id);
+}
+
 /// Keep the cursor on a message that is on screen.
 ///
 /// A message that has scrolled out of view gives the cursor to the
@@ -416,6 +433,9 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
         vertical: 0,
     });
     app.messages_area = area;
+    // A chat that has just been opened starts on its newest message,
+    // so that the cursor is on something from the first frame.
+    focus_newest(app);
 
     let glow: std::collections::HashMap<String, f32> = app
         .fresh
@@ -437,17 +457,6 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let loading_older = chat_id
         .as_ref()
         .is_some_and(|id| app.loading_older.contains(id));
-    // A chat that has just been opened starts on its newest message, so
-    // that the cursor is on something from the first frame.
-    if app.focused.is_none()
-        && let Some(id) = app
-            .selected_chat()
-            .and_then(|chat| app.cache.history(&chat.id))
-            .and_then(|history| history.messages.last())
-            .map(|message| message.id.clone())
-    {
-        app.focused = Some(id);
-    }
     let view = View {
         history: app.selected_history(),
         me: app.me.as_deref(),
