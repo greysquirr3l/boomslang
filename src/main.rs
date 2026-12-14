@@ -88,6 +88,16 @@ enum Command {
     Send { chat_id: String, text: String },
     /// Show presence for one or more user ids.
     Presence { user_ids: Vec<String> },
+    /// Find the people who match a search.
+    People {
+        /// What to look for.
+        query: String,
+    },
+    /// Find the messages that match a search, in every chat.
+    Search {
+        /// What to look for.
+        query: String,
+    },
     /// React to a message, with the reaction as the character itself.
     React {
         chat_id: String,
@@ -251,6 +261,12 @@ fn load_config(cli: &Cli) -> Result<Config> {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let config = load_config(&cli)?;
+    // The log starts before the first call, so a sign-in that goes
+    // wrong is written down. A log that cannot be opened is reported
+    // and then left out of the way: it is not a reason to stop.
+    if let Err(err) = boomslang::logging::init(&config) {
+        eprintln!("boomslang: the log is not open: {err}");
+    }
 
     match cli.command.unwrap_or_default() {
         Command::Login { device_code } => command_login(config, device_code).await,
@@ -259,6 +275,8 @@ async fn main() -> Result<()> {
         Command::Messages { chat_id } => command_messages(config, &chat_id).await,
         Command::Send { chat_id, text } => command_send(config, &chat_id, &text).await,
         Command::Presence { user_ids } => command_presence(config, &user_ids).await,
+        Command::People { query } => command_people(config, &query).await,
+        Command::Search { query } => command_search(config, &query).await,
         Command::React {
             chat_id,
             message_id,
@@ -391,6 +409,35 @@ async fn command_presence(config: Config, user_ids: &[String]) -> Result<()> {
             "{}\t{}",
             presence.id.as_deref().unwrap_or_default(),
             presence.label()
+        );
+    }
+    Ok(())
+}
+
+async fn command_people(config: Config, query: &str) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    for person in client.search_people(query).await? {
+        println!("{}\t{}", person.label(), person.address());
+    }
+    Ok(())
+}
+
+async fn command_search(config: Config, query: &str) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    for hit in client.search_messages(query).await? {
+        // The summary is the line around the match, and is what is
+        // left when the body itself is not given back.
+        let text = match (hit.text(), hit.summary.clone()) {
+            (text, _) if !text.is_empty() => text,
+            (_, Some(summary)) => summary,
+            _ => String::new(),
+        };
+        println!(
+            "{}\t[{}] {}: {}",
+            hit.chat_id.as_deref().unwrap_or_default(),
+            hit.created_at.map_or_else(String::new, |t| t.to_string()),
+            hit.author(),
+            text
         );
     }
     Ok(())
@@ -1581,6 +1628,7 @@ fn poll_graph(app: &mut App, ctx: &Ctx) {
     };
     if let Some(until) = client.throttled_until() {
         let left = until.saturating_duration_since(Instant::now());
+        tracing::debug!(seconds = left.as_secs(), "waiting for the service");
         app.status = format!("rate limited — trying again in {}", wait_text(left));
         return;
     }
@@ -1689,10 +1737,12 @@ fn spawn_mark_read(
         // A refusal to record the read is not worth a toast: the chat is
         // read here either way, and the next poll tries again. A rate
         // limit is worth the status bar.
-        if let Err(err) = client.mark_read(&chat_id, &user).await
-            && let Some(event) = throttled(&err)
-        {
-            drop(tx.send(event));
+        if let Err(err) = client.mark_read(&chat_id, &user).await {
+            if let Some(event) = throttled(&err) {
+                drop(tx.send(event));
+            } else {
+                tracing::warn!(error = %err, "the read state did not reach Graph");
+            }
         }
     });
 }
@@ -2476,7 +2526,14 @@ fn spawn_delta(
 ) {
     tokio::spawn(async move {
         match client.delta_messages(&user_id, cursor.as_deref()).await {
-            Ok(round) => drop(tx.send(AppEvent::Delta(round))),
+            Ok(round) => {
+                tracing::info!(
+                    messages = round.messages.len(),
+                    more = round.cursor.is_some(),
+                    "the delta round"
+                );
+                drop(tx.send(AppEvent::Delta(round)));
+            }
             Err(err) => {
                 // A refusal that is not a rate limit means the app
                 // registration has not been given the permission, and
