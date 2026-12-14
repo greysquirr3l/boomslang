@@ -39,12 +39,17 @@ jobs:
       # checkout beside this one until a cornichon release carries the
       # toolkit. The checkout lands beside this one, where the path
       # dependency looks for it.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: greysquirr3l/cornichon
-          ref: 04697d41c2301be8d053218bbe1e5cc53644479a
-          path: ../cornichon
-          persist-credentials: false
+      #
+      # The checkout action will not put it there: it refuses to
+      # write outside the workspace, and the sibling directory sits
+      # outside it. So the clone is made by hand, into the same place,
+      # at the same commit.
+      - name: Fetch cornichon
+        env:
+          CORNICHON_COMMIT: 04697d41c2301be8d053218bbe1e5cc53644479a
+        run: |
+          git clone --quiet https://github.com/greysquirr3l/cornichon.git ../cornichon
+          git -C ../cornichon checkout --quiet "$CORNICHON_COMMIT"
 
       # The toolchain is pinned in rust-toolchain.toml, and rustup
       # installs it when cargo asks for it.
