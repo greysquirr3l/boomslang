@@ -142,6 +142,11 @@ pub struct Attachment {
     /// For a quoted reply, a JSON document describing the quoted message.
     #[serde(default)]
     pub content: Option<String>,
+    /// Where the file can be fetched from, without a token.
+    ///
+    /// The url carries its own ticket, and it names another host.
+    #[serde(rename = "@microsoft.graph.downloadUrl", default)]
+    pub download_url: Option<String>,
 }
 
 impl Attachment {

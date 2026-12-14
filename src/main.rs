@@ -98,6 +98,30 @@ enum Command {
         /// What to look for.
         query: String,
     },
+    /// List the files a message carries.
+    Files {
+        /// The chat the message is in.
+        chat_id: String,
+        /// The message that carries the files.
+        message_id: String,
+    },
+    /// Fetch the files a message carries, and save them.
+    Download {
+        /// The chat the message is in.
+        chat_id: String,
+        /// The message that carries the files.
+        message_id: String,
+        /// Where to put them. The current directory, when it is not named.
+        #[arg(default_value = ".")]
+        into: PathBuf,
+    },
+    /// Put a file in a chat.
+    Upload {
+        /// The chat to put it in.
+        chat_id: String,
+        /// The files to send.
+        files: Vec<PathBuf>,
+    },
     /// React to a message, with the reaction as the character itself.
     React {
         chat_id: String,
@@ -277,6 +301,16 @@ async fn main() -> Result<()> {
         Command::Presence { user_ids } => command_presence(config, &user_ids).await,
         Command::People { query } => command_people(config, &query).await,
         Command::Search { query } => command_search(config, &query).await,
+        Command::Files {
+            chat_id,
+            message_id,
+        } => command_files(config, &chat_id, &message_id).await,
+        Command::Download {
+            chat_id,
+            message_id,
+            into,
+        } => command_download(config, &chat_id, &message_id, &into).await,
+        Command::Upload { chat_id, files } => command_upload(config, &chat_id, &files).await,
         Command::React {
             chat_id,
             message_id,
@@ -441,6 +475,68 @@ async fn command_search(config: Config, query: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+async fn command_files(config: Config, chat_id: &str, message_id: &str) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    for file in client.message_files(chat_id, message_id).await? {
+        println!(
+            "{}\t{}",
+            file.name.as_deref().unwrap_or("(unnamed)"),
+            file.content_type.as_deref().unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+async fn command_download(
+    config: Config,
+    chat_id: &str,
+    message_id: &str,
+    into: &Path,
+) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    std::fs::create_dir_all(into)?;
+    for file in client.message_files(chat_id, message_id).await? {
+        let Some(url) = file.download_url else {
+            eprintln!(
+                "{} carries no file to fetch",
+                file.name.as_deref().unwrap_or("(unnamed)")
+            );
+            continue;
+        };
+        let bytes = client.download_file(&url).await?;
+        // Only the name of the file is used, so a name with a path in
+        // it cannot write outside the directory.
+        let name = file
+            .name
+            .as_deref()
+            .map_or_else(|| "file".to_string(), file_name);
+        let path = into.join(name);
+        std::fs::write(&path, bytes)?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
+async fn command_upload(config: Config, chat_id: &str, files: &[PathBuf]) -> Result<()> {
+    let client = signed_in_client(config).await?;
+    for path in files {
+        let bytes = std::fs::read(path)?;
+        let name = path
+            .file_name()
+            .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let message = client.upload_file(chat_id, &name, &bytes).await?;
+        println!("Sent {} as {name}", message.id);
+    }
+    Ok(())
+}
+
+/// The name of a file, without the directories it is in.
+fn file_name(name: &str) -> String {
+    std::path::Path::new(name)
+        .file_name()
+        .map_or_else(|| name.to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 async fn command_react(

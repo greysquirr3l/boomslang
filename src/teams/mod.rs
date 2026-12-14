@@ -5,9 +5,10 @@ use std::time::Instant;
 use crate::api::calls::{Call, Calls};
 use crate::api::channels::{ChannelRef, Channels};
 use crate::api::chats::{
-    Chat, ChatMessage, Chats, DeltaRound, MessagePage, OutgoingBody, OutgoingMessage, Profile,
-    UserIdentity,
+    Attachment, Chat, ChatMessage, Chats, DeltaRound, MessagePage, OutgoingBody, OutgoingMessage,
+    Profile, UserIdentity,
 };
+use crate::api::files::Files;
 use crate::api::graph::GraphClient;
 use crate::api::presence::{Presence, UserPresence};
 use crate::api::search::{MessageHit, Person, Search};
@@ -329,6 +330,40 @@ impl TeamsClient {
     /// [`Error::Api`] when Graph refuses.
     pub async fn search_messages(&self, query: &str) -> Result<Vec<MessageHit>> {
         Search::new(&self.beta_graph).messages(query).await
+    }
+
+    /// The files a message carries.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Graph refuses.
+    pub async fn message_files(&self, chat_id: &str, message_id: &str) -> Result<Vec<Attachment>> {
+        Files::new(&self.graph)
+            .attachments(chat_id, message_id)
+            .await
+    }
+
+    /// The bytes of a file in a chat.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be reached.
+    pub async fn download_file(&self, url: &str) -> Result<Vec<u8>> {
+        Files::new(&self.graph).download(url).await
+    }
+
+    /// Puts a file in a chat, as a message that carries it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Graph refuses.
+    pub async fn upload_file(
+        &self,
+        chat_id: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ChatMessage> {
+        Files::new(&self.graph).upload(chat_id, name, bytes).await
     }
 
     /// The bytes of a picture hosted on Graph.

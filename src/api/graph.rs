@@ -217,6 +217,39 @@ impl GraphClient {
     }
 
     #[tracing::instrument(name = "graph.post", skip_all, fields(path = %path))]
+    /// PUT a body to an endpoint that answers with a document of its
+    /// own, such as the file that was uploaded.
+    pub async fn put_bytes<T: DeserializeOwned + Send>(
+        &self,
+        path: &str,
+        body: &[u8],
+    ) -> Result<T> {
+        self.hold()?;
+        let authorization = self.authorization().await?;
+        let resp = self
+            .http
+            .put(self.url(path))
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(body.to_vec())
+            .send()
+            .await?;
+        let resp = self.check(resp).await?;
+        let value = resp.json::<T>().await?;
+        Ok(value)
+    }
+
+    /// The bytes at a url that carries its own ticket.
+    ///
+    /// No token is sent with it: the url names another host, and the
+    /// person's token is not for that host.
+    pub async fn get_public_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        self.hold()?;
+        let resp = self.http.get(self.url(url)).send().await?;
+        let resp = self.check(resp).await?;
+        Ok(resp.bytes().await?.into())
+    }
+
     pub async fn post<B: Serialize + ?Sized + Send + Sync, T: DeserializeOwned + Send>(
         &self,
         path: &str,
