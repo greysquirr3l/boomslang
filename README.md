@@ -50,7 +50,9 @@ and call signalling — in the terminal.
   pins — as centred pills.
 - **Where you left off.** Unread counts from Teams' own read marker, a
   `NEW` rule at the first unread message, day rules, and `n` to jump to
-  the next unread chat. The window title carries the unread count.
+  the next unread chat. The window title carries the unread count. With
+  `ui.sync_read_state` on, what you have read here is told to Graph, so
+  the other devices agree.
 - **Live.** New messages glow as they land. Scrolled up, a pill counts
   what arrived below. Messages you send show at once with a spinner and are
   handed back to the compose box if Graph refuses them.
@@ -170,6 +172,7 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | --- | --- |
    | `User.Read` | who am I |
    | `Chat.ReadWrite` | read chats and their messages; hide chats |
+   | `Chat.Create` | start a chat |
    | `ChatMessage.Send` | send messages |
    | `Team.ReadBasic.All` | the teams you're in |
    | `Channel.ReadBasic.All` | their channels |
@@ -185,6 +188,12 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | --- | --- | --- |
    | `ChatMember.ReadWrite` | leaving group chats (`X`) | yes |
    | `ChannelMessage.Read.All` | reading channel threads | yes |
+
+   The delta query needs one more, and it is not a delegated one:
+   `Chat.Read.All`, added under "Add a permission → Microsoft Graph →
+   Application permissions", which takes an administrator's consent as
+   well, and a client secret on the registration — see
+   [The delta query](#the-delta-query).
 
    To use one, add it here and to `scopes` in the config, then run
    `boomslang login` again; an administrator can grant the consent on the
@@ -213,7 +222,7 @@ The config lives at `~/.config/boomslang/config.toml`:
 [auth]
 client_id = "00000000-0000-0000-0000-000000000000"   # your app registration
 tenant = "common"                                    # or a tenant id
-scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "ChatMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send", "Presence.Read.All"]
+scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "Chat.Create", "ChatMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send", "Presence.Read.All"]
 client_secret = "…only for the call paths…"          # optional
 
 [graph]
@@ -232,6 +241,8 @@ notify_channel = "auto" # auto, terminal, desktop or both
 notify_protocol = "auto" # auto, osc9, osc777 or osc99
 pictures = "auto"       # blocks with a link to the picture; blocks or link alone
 splash = true           # the opening animation
+delta_messages = true    # ask Graph what changed in every chat, in one call
+sync_read_state = false # tell Graph when a chat is read, so other devices agree
 ```
 
 With `cache = true` (the default), the chat list and the newest 200
@@ -276,6 +287,45 @@ bar counts down to the moment it can be asked again.
 Two copies of boomslang fetch twice as often, and they share one session
 file, which Microsoft does not like: a refresh token is used once, so the
 second copy signs the first one out. One copy is the way.
+
+### Read state
+
+boomslang keeps its own record of what it has read, in the cache file, and
+Graph keeps one too — the marker every device shows. By default the two are
+kept apart: a chat is read here, and elsewhere it stays unread until you
+look at it there.
+
+`ui.sync_read_state` closes the gap. With it on, a chat you have read is
+told to Graph, and the browser, Outlook and the phone show it read as well.
+
+The endpoint that does it — `POST /chats/{chat-id}/markChatReadForUser` — is
+a beta one. Microsoft says the beta APIs are subject to change and are not
+supported in production use, so it is off unless it is asked for. It needs
+`Chat.ReadWrite`, which the sign-in already asks for, so turning it on
+costs nothing but the setting.
+
+### The delta query
+
+Graph can answer with everything that changed in every chat at once,
+instead of one call for the chat on screen every few seconds. The query
+is `GET /users/{id}/chats/getAllMessages/delta`, and it answers with a
+link that remembers where it got to, so the next call brings only what
+changed since.
+
+Two things are needed for it, and both are about how the token is
+minted. It is an **application-only** query — the person's own token is
+not allowed to call it — so it needs an app token with `Chat.Read.All`.
+That means a client secret on the app registration, and
+`Chat.Read.All` added as an **application** permission, which takes an
+administrator's consent. Without either, boomslang fetches each chat's
+page as it always did, and says so.
+
+The cursor is kept in the cache file, so the query carries on across
+restarts. The first round asks only for what changed from the moment it
+started: the older messages are fetched a chat at a time, and that is
+what the cache is built from.
+
+`ui.delta_messages` turns it off.
 
 ### Notifications
 
@@ -324,9 +374,18 @@ boomslang chats               # list chats
 boomslang messages <chat-id>  # print a chat's messages
 boomslang send <chat-id> "hi"
 boomslang presence <user-id> [<user-id>…]
+boomslang react <chat-id> <message-id> "👍"    # react to a message
+boomslang unreact <chat-id> <message-id> "👍"  # take the reaction back
+boomslang delete <chat-id> <message-id>        # delete a message of your own
+boomslang undelete <chat-id> <message-id>      # bring a deleted message back
+boomslang quote <chat-id> <message-id> "hi"    # reply, quoting the message
+boomslang group <user-id> [<user-id>…]         # start a chat with several people
 boomslang                     # the TUI
 boomslang demo                # the TUI, offline, with a made-up workspace
 ```
+
+The verbs that act on one message — reacting, deleting, quoting — are
+command-line for the moment.
 
 The first run asks you to sign in:
 

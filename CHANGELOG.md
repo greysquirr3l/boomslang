@@ -8,6 +8,29 @@ versions follow [semantic versioning](https://semver.org/).
 
 ### Added
 
+- The delta query: Graph is asked, in one call, what changed in every
+  chat, instead of one call for the chat on screen every few seconds.
+  It is an application-only query, so it needs a client secret and
+  `Chat.Read.All` as an application permission; without either, each
+  chat's page is fetched as before. The cursor is kept in the cache
+  file, so the query carries on across restarts.
+- The read state goes to Graph. With `ui.sync_read_state` on, a chat that
+  has been read here is marked read in Graph too, so the browser, Outlook
+  and the phone show it read as well. The endpoint that does it is a beta
+  one, so it is off by default.
+- Reactions can be given and taken back: `boomslang react <chat-id>
+  <message-id> 👍`, and `unreact` for taking one back.
+- A message of your own can be deleted and brought back: `boomslang
+  delete` and `boomslang undelete`.
+- A reply can quote the message it answers: `boomslang quote <chat-id>
+  <message-id> "text"`.
+- A chat can be started with several people: `boomslang group
+  <user-id>…`.
+- CI runs the checks the pre-push hook does: the tests, the doctests, the
+  lint profile and the advisories. The lint profile lives in
+  `.cargo/config.toml` as `cargo l`, so the hook, CI and the editor all
+  run the same one.
+
 - Notifications go to the desktop's own notification daemon as well as
   to the terminal. The daemon is the freedesktop one, so GNOME, KDE
   Plasma, XFCE, Cinnamon and MATE answer to the same call — and so do
@@ -44,6 +67,16 @@ versions follow [semantic versioning](https://semver.org/).
 
 ### Changed
 
+- The clock comes from jiff, not chrono. chrono is unmaintained
+  (RUSTSEC-2026-0543) and no version of it is fixed, so the tree asks
+  jiff for the times instead. What is written to disk does not change:
+  the same RFC 3339, to the nanosecond, so an existing cache and an
+  existing token file still open. The one visible difference is the
+  time printed by `boomslang messages`, which now ends in `Z` rather
+  than `+00:00`.
+- The advisory step in CI is given the token it needs to publish what it
+  finds, and the permission to write the check run it publishes it as.
+  Without either the step failed on every push.
 - A remote session keeps its notifications to the terminal. The bus on
   the machine it is running on belongs to the machine, and nobody is
   watching it.

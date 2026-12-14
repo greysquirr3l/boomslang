@@ -15,7 +15,7 @@
 //! and no terminal that answers all of them, so the one to use is
 //! worked out from the environment:
 //!
-//! - **OSC 9**, `ESC ] 9 ; text BEL`, which iTerm2, Ghostty, WezTerm
+//! - **OSC 9**, `ESC ] 9 ; text BEL`, which iTerm2, Ghostty, `WezTerm`
 //!   and Contour answer to, and which kitty and foot answer to in
 //!   their older form.
 //! - **OSC 777**, `ESC ] 777 ; notify ; title ; body BEL`, which the
@@ -111,6 +111,7 @@ impl Protocol {
 
     /// The sequence to use: the one asked for, or the one the terminal
     /// is known to answer to.
+    #[must_use]
     pub fn resolve(self, env: &Environment) -> Self {
         match self {
             Self::Auto => env.protocol(),
@@ -239,7 +240,8 @@ impl Notifier {
     /// A notifier for a channel, in the environment this process is
     /// running in.
     pub fn new(enabled: bool, channel: Channel, protocol: Protocol) -> Self {
-        Self::in_environment(enabled, channel, protocol, Environment::current())
+        let env = Environment::current();
+        Self::in_environment(enabled, channel, protocol, &env)
     }
 
     /// A notifier for a channel, in a known environment.
@@ -247,7 +249,7 @@ impl Notifier {
         enabled: bool,
         channel: Channel,
         protocol: Protocol,
-        env: Environment,
+        env: &Environment,
     ) -> Self {
         let (terminal, desktop) = match channel {
             Channel::Terminal => (true, false),
@@ -256,13 +258,18 @@ impl Notifier {
             // The daemon answers for the screen in front of the person.
             // A remote session has a bus of its own, and nobody is
             // watching it, so the terminal is the way through.
-            Channel::Auto if env.remote => (true, false),
-            Channel::Auto => (false, true),
+            Channel::Auto => {
+                if env.remote {
+                    (true, false)
+                } else {
+                    (false, true)
+                }
+            }
         };
         Self {
             enabled,
             channel,
-            protocol: protocol.resolve(&env),
+            protocol: protocol.resolve(env),
             terminal,
             desktop,
         }
@@ -339,19 +346,19 @@ fn terminal_sequence(protocol: Protocol, title: &str, body: &str) -> String {
 fn osc99(title: &str, body: &str) -> String {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let engine = base64::engine::general_purpose::STANDARD;
-    let mut sequence = String::new();
     let title = clean(title);
-    if !title.is_empty() {
-        sequence.push_str(&format!(
+    let head = if title.is_empty() {
+        String::new()
+    } else {
+        format!(
             "\x1b]99;i={id}:p=title:e=1:d=0;{}\x07",
             engine.encode(title)
-        ));
-    }
-    sequence.push_str(&format!(
-        "\x1b]99;i={id}:p=body:e=1:d=1;{}\x07",
+        )
+    };
+    format!(
+        "{head}\x1b]99;i={id}:p=body:e=1:d=1;{}\x07",
         engine.encode(clean(body))
-    ));
-    sequence
+    )
 }
 
 /// Wrap a sequence so that a multiplexer hands it to the terminal
@@ -447,6 +454,8 @@ fn field(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::testkit::OrDie;
 
     fn env() -> Environment {
         Environment::default()
@@ -578,27 +587,33 @@ mod tests {
     #[test]
     fn osc99_carries_the_title_and_the_body_as_two_chunks() {
         let sequence = terminal_sequence(Protocol::Osc99, "Grace Hopper", "on it");
-        let chunks: Vec<&str> = sequence.split("\x07").filter(|c| !c.is_empty()).collect();
+        let chunks: Vec<&str> = sequence.split('\x07').filter(|c| !c.is_empty()).collect();
         assert_eq!(chunks.len(), 2, "the sequence is {sequence:?}");
 
-        let title = chunks[0];
-        let body = chunks[1];
+        let title = chunks.first().copied().or_die("a title chunk");
+        let body = chunks.get(1).copied().or_die("a body chunk");
         // The two chunks share an id, and the last one says the
         // notification is done.
         let id = title
             .split("i=")
             .nth(1)
             .and_then(|rest| rest.split(':').next())
-            .unwrap()
+            .or_die("an id in the title chunk")
             .to_string();
         assert!(title.contains(&format!("i={id}:p=title:e=1:d=0;")));
         assert!(body.contains(&format!("i={id}:p=body:e=1:d=1;")));
 
-        let payload = body.rsplit(';').next().unwrap();
+        let payload = body
+            .rsplit(';')
+            .next()
+            .or_die("a payload in the body chunk");
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(payload)
-            .expect("the payload is base64");
-        assert_eq!(String::from_utf8(decoded).unwrap(), "on it");
+            .or_die("the payload is base64");
+        assert_eq!(
+            String::from_utf8(decoded).or_die("the payload is text"),
+            "on it"
+        );
     }
 
     #[test]
@@ -607,12 +622,15 @@ mod tests {
         let payload = sequence
             .rsplit(';')
             .next()
-            .unwrap()
+            .or_die("a payload in the sequence")
             .trim_end_matches('\x07');
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(payload)
-            .expect("the payload is base64");
-        assert_eq!(String::from_utf8(decoded).unwrap(), "on it; will do");
+            .or_die("the payload is base64");
+        assert_eq!(
+            String::from_utf8(decoded).or_die("the payload is text"),
+            "on it; will do"
+        );
     }
 
     #[test]
@@ -677,7 +695,7 @@ mod tests {
             remote: true,
             ..env()
         };
-        let notifier = Notifier::in_environment(true, Channel::Auto, Protocol::Auto, remote);
+        let notifier = Notifier::in_environment(true, Channel::Auto, Protocol::Auto, &remote);
         assert!(notifier.terminal);
         assert!(!notifier.desktop);
     }
@@ -685,22 +703,22 @@ mod tests {
     #[test]
     fn the_daemon_answers_for_a_local_session() {
         let notifier =
-            Notifier::in_environment(true, Channel::Auto, Protocol::Auto, Environment::default());
+            Notifier::in_environment(true, Channel::Auto, Protocol::Auto, &Environment::default());
         assert!(!notifier.terminal);
         assert!(notifier.desktop);
     }
 
     #[test]
     fn a_channel_picks_its_own_destinations() {
-        let terminal = Notifier::in_environment(true, Channel::Terminal, Protocol::Auto, env());
+        let terminal = Notifier::in_environment(true, Channel::Terminal, Protocol::Auto, &env());
         assert!(terminal.terminal);
         assert!(!terminal.desktop);
 
-        let desktop = Notifier::in_environment(true, Channel::Desktop, Protocol::Auto, env());
+        let desktop = Notifier::in_environment(true, Channel::Desktop, Protocol::Auto, &env());
         assert!(!desktop.terminal);
         assert!(desktop.desktop);
 
-        let both = Notifier::in_environment(true, Channel::Both, Protocol::Auto, env());
+        let both = Notifier::in_environment(true, Channel::Both, Protocol::Auto, &env());
         assert!(both.terminal);
         assert!(both.desktop);
     }
@@ -711,14 +729,14 @@ mod tests {
             windows_terminal: true,
             ..env()
         };
-        let notifier = Notifier::in_environment(true, Channel::Terminal, Protocol::Auto, windows);
+        let notifier = Notifier::in_environment(true, Channel::Terminal, Protocol::Auto, &windows);
         assert_eq!(notifier.protocol(), Protocol::Osc777);
     }
 
     #[test]
     fn a_notifier_that_is_off_sends_nothing() {
-        let notifier =
-            Notifier::in_environment(false, Channel::Both, Protocol::Auto, Environment::default());
+        let env = Environment::default();
+        let notifier = Notifier::in_environment(false, Channel::Both, Protocol::Auto, &env);
         assert!(!notifier.enabled());
         // Nothing is written to the terminal, and nothing is asked of
         // the daemon: the check is the whole of it.
@@ -731,7 +749,7 @@ mod tests {
             true,
             Channel::Desktop,
             Protocol::Auto,
-            Environment::default(),
+            &Environment::default(),
         );
         assert_eq!(notifier.channel(), Channel::Desktop);
     }
@@ -745,7 +763,7 @@ mod tests {
     /// the same reason: the call waits for the daemon's answer, and a
     /// current-thread runtime has nowhere to wait in.
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore]
+    #[ignore = "it needs a session bus with a notification daemon on it"]
     async fn the_daemon_takes_a_notification() {
         assert!(desktop_notification("boomslang", "on it"));
     }

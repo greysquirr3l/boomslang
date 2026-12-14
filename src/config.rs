@@ -136,6 +136,22 @@ pub struct UiConfig {
     /// Show the opening animation while the first chats load.
     #[serde(default = "default_true")]
     pub splash: bool,
+    /// Ask Graph, in one call, what changed in every chat.
+    ///
+    /// The delta query needs a client secret and an app registration
+    /// with `Chat.Read.All`; without them the chat's own page is
+    /// fetched instead, which is slower but works with the person's
+    /// own token.
+    #[serde(default = "default_true")]
+    pub delta_messages: bool,
+    /// Tell Graph when a chat has been read, so the other devices show
+    /// it read too.
+    ///
+    /// The endpoint is a beta one, and Microsoft says the beta APIs are
+    /// subject to change and are not supported in production use, so it
+    /// is off unless it is asked for.
+    #[serde(default)]
+    pub sync_read_state: bool,
 }
 
 fn default_theme() -> String {
@@ -197,6 +213,8 @@ impl Default for UiConfig {
             notify_protocol: default_notify_protocol(),
             pictures: default_pictures(),
             splash: true,
+            delta_messages: true,
+            sync_read_state: false,
         }
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use cornichon::domain::MenuAction;
 use cornichon::prelude::{SelectMenu, SlashMenu};
 use ratatui::layout::Rect;
@@ -228,6 +228,12 @@ pub struct App {
     /// Whether the app holds the mouse. When it does not, the terminal
     /// is free to select and copy text.
     pub mouse: bool,
+    /// Whether the delta query is still worth asking.
+    ///
+    /// It is an application-only query, and a registration without the
+    /// permission is refused every time; once it has been refused the
+    /// chat's own page is fetched instead.
+    pub delta_works: bool,
     /// Links in the message pane at the last draw, newest last.
     pub links: Vec<Link>,
     /// Messages that arrived below the view while scrolled up.
@@ -235,7 +241,7 @@ pub struct App {
     /// When chats last synced with Graph.
     pub last_sync: Option<Instant>,
     /// Where the unread run of the open chat starts.
-    pub divider: Option<(String, DateTime<Utc>)>,
+    pub divider: Option<(String, Timestamp)>,
     /// The pictures already fetched, by the url they came from.
     pub images: images::Cache,
     /// The pictures being fetched, so they are not fetched twice.
@@ -316,6 +322,7 @@ impl App {
             compose_area: Rect::default(),
             term_focused: true,
             mouse: true,
+            delta_works: true,
             links: Vec::new(),
             new_below: 0,
             last_sync: None,
@@ -456,7 +463,7 @@ impl App {
     /// It goes to the top of the list: it is the newest thing there.
     pub fn add_chat(&mut self, chat: &Chat) {
         let mut chat = chat.clone();
-        chat.last_updated = Some(Utc::now());
+        chat.last_updated = Some(Timestamp::now());
         self.cache.add_chat(chat);
         self.selected = 0;
         self.on_selection_changed();
@@ -883,7 +890,7 @@ impl App {
                     self.divider = Some((chat.id.clone(), from));
                 }
             }
-            self.cache.mark_seen(&chat.id, Utc::now());
+            self.cache.mark_seen(&chat.id, Timestamp::now());
         }
         self.cue(Cue::ChatSwitch);
     }
@@ -891,7 +898,7 @@ impl App {
     /// Mark the open chat as seen now.
     pub fn mark_selected_seen(&mut self) {
         if let Some(id) = self.selected_chat_id() {
-            self.cache.mark_seen(&id, Utc::now());
+            self.cache.mark_seen(&id, Timestamp::now());
         }
     }
 
@@ -1069,7 +1076,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use jiff::{civil, tz::TimeZone};
 
     use super::*;
     use crate::api::chats::{ChatMember, ChatMessage, IdentitySet, User, Viewpoint};
@@ -1167,10 +1174,11 @@ mod tests {
         assert_eq!(app.visible_chats().len(), 2);
     }
 
-    fn at(hour: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 10, hour, 0, 0)
-            .single()
-            .unwrap_or_default()
+    fn at(hour: u32) -> Timestamp {
+        civil::date(2026, 12, 10)
+            .at(i8::try_from(hour).unwrap_or(0), 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .map_or_else(|_| Timestamp::UNIX_EPOCH, |z| z.timestamp())
     }
 
     fn message_from(author: &str, hour: u32) -> ChatMessage {

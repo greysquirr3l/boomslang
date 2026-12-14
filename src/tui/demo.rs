@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use chrono::{DateTime, Duration as Span, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::api::channels::{Channel, Team};
 use crate::api::chats::{
@@ -39,7 +39,7 @@ fn member(id: &str, name: &str) -> ChatMember {
     }
 }
 
-fn message(id: &str, (uid, name): (&str, &str), at: DateTime<Utc>, html: &str) -> ChatMessage {
+fn message(id: &str, (uid, name): (&str, &str), at: Timestamp, html: &str) -> ChatMessage {
     ChatMessage {
         id: id.into(),
         created_at: Some(at),
@@ -60,8 +60,8 @@ const SAM: (&str, &str) = (ME, "Sam Rivera");
 
 /// The Platform Guild conversation, oldest first: one of every kind of
 /// message the client draws.
-fn conversation(now: DateTime<Utc>) -> Vec<ChatMessage> {
-    let ago = |minutes: i64| now - Span::minutes(minutes);
+fn conversation(now: Timestamp) -> Vec<ChatMessage> {
+    let ago = |minutes: i64| now - SignedDuration::from_secs(minutes * 60);
     let (ada, grace, linus, me) = (ADA, GRACE, LINUS, SAM);
 
     let mut react = message("m5", grace, ago(31), "<p>Shipped it 🚀 the canary is green across all three regions</p>");
@@ -112,7 +112,7 @@ fn conversation(now: DateTime<Utc>) -> Vec<ChatMessage> {
     }));
 
     vec![
-        message("m1", ada, now - Span::hours(26), "<p>Morning all — migration dry run starts at ten.</p>"),
+        message("m1", ada, now - SignedDuration::from_secs(26 * 3600), "<p>Morning all — migration dry run starts at ten.</p>"),
         message("m2", grace, ago(48), "<p>Dry run finished. Two warnings, both cosmetic.</p>"),
         message("m3", me, ago(46), "<p>Nice. I'll fold the fixes into the release branch :)</p>"),
         message("m4", me, ago(45), "<pre><code>git switch release/2.4\ncargo test --workspace</code></pre>"),
@@ -126,8 +126,8 @@ fn conversation(now: DateTime<Utc>) -> Vec<ChatMessage> {
 
 /// The chat list, newest first, with `last` as the Platform Guild's
 /// latest message.
-fn chat_list(now: DateTime<Utc>, last: Option<ChatMessage>) -> Vec<Chat> {
-    let ago = |minutes: i64| now - Span::minutes(minutes);
+fn chat_list(now: Timestamp, last: Option<ChatMessage>) -> Vec<Chat> {
+    let ago = |minutes: i64| now - SignedDuration::from_secs(minutes * 60);
     let (ada, grace, linus, me) = (ADA, GRACE, LINUS, SAM);
 
     let platform = Chat {
@@ -206,8 +206,8 @@ fn channels() -> Vec<Chat> {
 
 /// The General channel's threads, newest post first, as Graph sends a
 /// page.
-fn general(now: DateTime<Utc>) -> Vec<ChatMessage> {
-    let ago = |minutes: i64| now - Span::minutes(minutes);
+fn general(now: Timestamp) -> Vec<ChatMessage> {
+    let ago = |minutes: i64| now - SignedDuration::from_secs(minutes * 60);
     let reply = |id: &str, who: (&str, &str), minutes: i64, html: &str, root: &str| {
         let mut m = message(id, who, ago(minutes), html);
         m.reply_to_id = Some(root.into());
@@ -235,7 +235,7 @@ fn general(now: DateTime<Utc>) -> Vec<ChatMessage> {
 /// channels, and a conversation that shows off every kind of message the
 /// client draws.
 pub fn workspace() -> App {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let messages = conversation(now);
     let chats = chat_list(now, messages.last().cloned());
 
@@ -267,7 +267,7 @@ pub fn workspace() -> App {
     app.selected = 0;
     app.focus = Focus::Messages;
     app.last_sync = Some(Instant::now());
-    app.divider = Some(("c-platform".into(), now - Span::minutes(20)));
+    app.divider = Some(("c-platform".into(), now - SignedDuration::from_secs(20 * 60)));
     app.status = "9 chats".into();
     for (id, status) in [
         ("u-ada", "Available"),
@@ -304,7 +304,7 @@ fn name_of(id: &str) -> &'static str {
 /// landed in and the page that chat now starts with, newest first.
 pub fn incoming(app: &App, step: usize) -> Option<(Vec<Chat>, String, MessagePage)> {
     let (chat_id, author, html) = SCRIPT.get(step % SCRIPT.len())?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let new = message(
         &format!("demo-{step}"),
         (author, name_of(author)),
@@ -339,7 +339,7 @@ pub fn sent(text: &str, step: u64) -> ChatMessage {
         html.push_str(&line.replace('&', "&amp;").replace('<', "&lt;"));
         html.push_str("</p>");
     }
-    message(&format!("sent-{step}"), (ME, name_of(ME)), Utc::now(), &html)
+    message(&format!("sent-{step}"), (ME, name_of(ME)), Timestamp::now(), &html)
 }
 
 #[cfg(test)]

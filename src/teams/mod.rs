@@ -5,7 +5,8 @@ use std::time::Instant;
 use crate::api::calls::{Call, Calls};
 use crate::api::channels::{ChannelRef, Channels};
 use crate::api::chats::{
-    Chat, ChatMessage, Chats, MessagePage, OutgoingMessage, Profile, UserIdentity,
+    Chat, ChatMessage, Chats, DeltaRound, MessagePage, OutgoingBody, OutgoingMessage, Profile,
+    UserIdentity,
 };
 use crate::api::graph::GraphClient;
 use crate::api::presence::{Presence, UserPresence};
@@ -417,6 +418,134 @@ impl TeamsClient {
     pub async fn set_chat_hidden(&self, chat_id: &str, user: &UserIdentity, hidden: bool) -> Result<()> {
         Chats::new(&self.graph, self.config.ui.page_size)
             .set_hidden(chat_id, user, hidden)
+            .await
+    }
+
+    /// The messages that changed in every chat the person is in.
+    ///
+    /// The delta query is an application-only one: it needs an app
+    /// token with `Chat.Read.All`, not the person's own token. A
+    /// registration without a client secret has no such token, and the
+    /// caller falls back to fetching each chat's page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 403 when the app
+    /// registration has not been given `Chat.Read.All`.
+    pub async fn delta_messages(&self, user_id: &str, cursor: Option<&str>) -> Result<DeltaRound> {
+        Chats::new(&self.app_graph, self.config.ui.page_size)
+            .delta(user_id, cursor)
+            .await
+    }
+
+    /// Reacts to a message, with the reaction as the character itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 403 when the session
+    /// lacks `ChatMessage.Send`.
+    pub async fn set_reaction(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        reaction: &str,
+    ) -> Result<()> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .set_reaction(chat_id, message_id, reaction)
+            .await
+    }
+
+    /// Takes a reaction back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses.
+    pub async fn unset_reaction(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        reaction: &str,
+    ) -> Result<()> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .unset_reaction(chat_id, message_id, reaction)
+            .await
+    }
+
+    /// Deletes a message of the signed-in person's own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 403 when the session
+    /// lacks `Chat.ReadWrite`.
+    pub async fn delete_message(
+        &self,
+        user_id: &str,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Result<()> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .delete_message(user_id, chat_id, message_id)
+            .await
+    }
+
+    /// Brings a deleted message back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 404 when the message is
+    /// gone for good.
+    pub async fn undo_delete(&self, user_id: &str, chat_id: &str, message_id: &str) -> Result<()> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .undo_delete(user_id, chat_id, message_id)
+            .await
+    }
+
+    /// Replies, quoting the messages named.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses.
+    pub async fn reply_with_quote(
+        &self,
+        chat_id: &str,
+        message_ids: &[String],
+        body: &OutgoingBody,
+    ) -> Result<ChatMessage> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .reply_with_quote(chat_id, message_ids, body)
+            .await
+    }
+
+    /// Starts a chat with several people.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 403 when the session
+    /// lacks `Chat.Create`.
+    pub async fn create_group(&self, my_id: &str, their_ids: &[String]) -> Result<Chat> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .create_group(my_id, their_ids)
+            .await
+    }
+
+    /// Tells Graph that a chat has been read, so the other devices
+    /// show it read too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses — a 404 when the chat is
+    /// gone, or a 403 when the session lacks `Chat.ReadWrite`.
+    pub async fn mark_read(&self, chat_id: &str, user: &UserIdentity) -> Result<()> {
+        Chats::new(&self.graph, self.config.ui.page_size)
+            .mark_read(chat_id, user)
             .await
     }
 

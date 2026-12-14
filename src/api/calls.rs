@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::api::graph::GraphClient;
@@ -14,7 +14,7 @@ pub struct Call {
     #[serde(default)]
     pub direction: Option<String>,
     #[serde(default)]
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
     #[serde(default)]
     pub participants: Option<serde_json::Value>,
     /// The media session Graph hands back. boomslang does not carry media

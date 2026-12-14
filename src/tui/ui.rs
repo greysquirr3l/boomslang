@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use chrono::Local;
+use jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -244,7 +244,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     right.push(Span::styled(theme.name, base.fg(theme.muted)));
     right.push(Span::styled("  ", base));
     right.push(Span::styled(
-        Local::now().format("%H:%M").to_string(),
+        fx::local_time(Timestamp::now(), "%H:%M"),
         base.fg(theme.accent2).add_modifier(Modifier::BOLD),
     ));
     right.push(Span::styled(" ", base));
@@ -1005,8 +1005,11 @@ mod tests {
     fn message(id: &str, author: &str, minute: u32, text: &str) -> ChatMessage {
         ChatMessage {
             id: id.into(),
-            created_at: chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 9, 20, minute, 0)
-                .single(),
+            created_at: jiff::civil::date(2026, 12, 9)
+                .at(20, i8::try_from(minute).unwrap_or(0), 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .map(|z| z.timestamp())
+                .ok(),
             kind: Some("message".into()),
             from: Some(IdentitySet {
                 user: Some(User {

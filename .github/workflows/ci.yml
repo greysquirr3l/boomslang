@@ -1,0 +1,71 @@
+name: ci
+
+# The checks this repository makes before every push. The pre-push hook
+# runs the same ones, minus the minutes they take.
+#
+# cargo fmt is not here: the tree was formatted with the rules of the
+# rustfmt that was current when it was written, and the rustfmt that
+# ships with this toolchain wants changes across thirty-one files.
+# Reformatting the tree is a change of its own, and it does not belong
+# in the same push as the work.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+permissions:
+  contents: read
+  # The advisory step publishes what it finds as a check run on the
+  # commit, and writing a check run needs a token that may write checks.
+  checks: write
+
+# Cancel superseded runs on the same ref to save CI minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Build, test and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The interface is built on cornichon, which is taken from a
+      # checkout beside this one until a cornichon release carries the
+      # toolkit. The checkout lands beside this one, where the path
+      # dependency looks for it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: greysquirr3l/cornichon
+          ref: 04697d41c2301be8d053218bbe1e5cc53644479a
+          path: ../cornichon
+          persist-credentials: false
+
+      # The toolchain is pinned in rust-toolchain.toml, and rustup
+      # installs it when cargo asks for it.
+      - name: Build
+        run: cargo build --locked --all-targets
+
+      - name: Test
+        run: cargo test --all-targets
+
+      - name: Doctests
+        run: cargo test --doc
+
+      # The lint profile from .cargo/config.toml: the same one the
+      # editor holds the tree to.
+      - name: Lint
+        run: cargo l
+
+      - name: Advisories
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          # The action reads the lock file, finds the advisories, and
+          # reports them as a check run on the commit. The token is
+          # what lets it write that check run.
+          token: ${{ secrets.GITHUB_TOKEN }}

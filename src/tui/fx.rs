@@ -4,7 +4,7 @@
 //! Everything general — gradients, avatars, the flowing border, motion —
 //! comes from cornichon.
 
-use chrono::{DateTime, Datelike, Local, Utc};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use cornichon::Palette;
 use ratatui::style::Color;
 
@@ -35,23 +35,36 @@ pub fn presence_glyph(availability: &str) -> &'static str {
 }
 
 /// When something happened, as briefly as the chat list wants it.
-pub fn short_time(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let local = at.with_timezone(&Local);
-    let local_now = now.with_timezone(&Local);
-    let age = now.signed_duration_since(at);
-    if age.num_seconds() < 60 {
+pub fn short_time(at: Timestamp, now: Timestamp) -> String {
+    let local = at.to_zoned_datetime(TimeZone::system());
+    let local_now = now.to_zoned_datetime(TimeZone::system());
+    let age = now - at;
+    if age.as_secs() < 60 {
         "now".to_string()
-    } else if age.num_minutes() < 60 {
-        format!("{}m", age.num_minutes())
-    } else if local.date_naive() == local_now.date_naive() {
-        local.format("%H:%M").to_string()
-    } else if age.num_days() < 7 {
-        local.format("%a").to_string()
+    } else if age.as_secs() / 60 < 60 {
+        format!("{}m", age.as_secs() / 60)
+    } else if local.date() == local_now.date() {
+        local_clock(&local, "%H:%M")
+    } else if age.as_secs() / 86_400 < 7 {
+        local_clock(&local, "%a")
     } else if local.year() == local_now.year() {
-        local.format("%b %-d").to_string()
+        local_clock(&local, "%b %-d")
     } else {
-        local.format("%b %Y").to_string()
+        local_clock(&local, "%b %Y")
     }
+}
+
+/// A moment as the local clock writes it.
+///
+/// The format is the one strftime speaks: the hour and the minute, the
+/// name of the weekday, the month and the day, and so on.
+pub fn local_time(at: Timestamp, format: &str) -> String {
+    local_clock(&at.to_zoned_datetime(TimeZone::system()), format)
+}
+
+/// The same, for a moment already placed in the local zone.
+fn local_clock(at: &ZonedDateTime, format: &str) -> String {
+    jiff::fmt::strtime::format(format, at).unwrap_or_else(|_| at.to_string())
 }
 
 /// How long ago, for the sync indicator.
@@ -66,16 +79,22 @@ pub fn ago(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use jiff::{civil, SignedDuration};
 
     use super::*;
 
     #[test]
     fn short_times_shrink_with_age() {
-        let now = Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).single().unwrap_or_default();
+        let now = civil::date(2026, 12, 10)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .map_or_else(|_| Timestamp::UNIX_EPOCH, |z| z.timestamp());
         assert_eq!(short_time(now, now), "now");
-        assert_eq!(short_time(now - chrono::Duration::minutes(5), now), "5m");
-        let long_ago = Utc.with_ymd_and_hms(2024, 3, 1, 12, 0, 0).single().unwrap_or_default();
+        assert_eq!(short_time(now - SignedDuration::from_secs(300), now), "5m");
+        let long_ago = civil::date(2024, 3, 1)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .map_or_else(|_| Timestamp::UNIX_EPOCH, |z| z.timestamp());
         assert_eq!(short_time(long_ago, now), "Mar 2024");
     }
 
