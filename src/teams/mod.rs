@@ -10,6 +10,7 @@ use crate::api::chats::{
 };
 use crate::api::graph::GraphClient;
 use crate::api::presence::{Presence, UserPresence};
+use crate::api::search::{MessageHit, Person, Search};
 use crate::auth::app_token::AppTokenSource;
 use crate::auth::authorization_code::BrowserSignIn;
 use crate::auth::delegated::{DelegatedSource, DeviceCodeInfo, RefreshTokenStore};
@@ -22,6 +23,18 @@ use crate::error::{Error, Result};
 
 /// The audience a delegated Graph token is minted for.
 const GRAPH_AUDIENCE: &str = "https://graph.microsoft.com";
+
+/// The beta endpoint beside the one that is configured.
+///
+/// The version is the last part of the path, so it is the part that is
+/// swapped: `.../v1.0` becomes `.../beta`.
+fn beta_base(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    match base.rsplit_once('/') {
+        Some((head, _)) => format!("{head}/beta"),
+        None => format!("{base}/beta"),
+    }
+}
 
 /// The scope an app-only token asks for.
 const APP_SCOPE: &str = "https://graph.microsoft.com/.default";
@@ -39,6 +52,9 @@ pub struct TeamsClient {
     delegated: Arc<DelegatedSource>,
     graph: GraphClient,
     app_graph: GraphClient,
+    /// The beta endpoint, for the searches that are only documented
+    /// there.
+    beta_graph: GraphClient,
     identity: TokenIdentity,
     /// Whether Graph accepts expanding the last-message preview alongside
     /// the members. Cleared the first time it refuses, so the refusal is
@@ -94,7 +110,8 @@ impl TeamsClient {
             scopes,
             store,
         );
-        let graph = GraphClient::new(config.graph.base.clone(), Arc::new(delegated_client))?;
+        let bearer = Arc::new(delegated_client);
+        let graph = GraphClient::new(config.graph.base.clone(), bearer.clone())?;
 
         // The call APIs are application-only, so they need their own
         // client and their own token. It is kept in memory: an app token
@@ -124,12 +141,19 @@ impl TeamsClient {
         );
         let app_graph = GraphClient::new(config.graph.base.clone(), Arc::new(app))?;
 
+        // The person search and the message search are only documented
+        // on the beta endpoint, so there is a third client for them.
+        // It carries the person's own token: both searches are asked on
+        // their behalf.
+        let beta_graph = GraphClient::new(beta_base(&config.graph.base), bearer)?;
+
         Ok(Self {
             config,
             session,
             delegated,
             graph,
             app_graph,
+            beta_graph,
             identity,
             previews: AtomicBool::new(true),
         })
@@ -285,6 +309,26 @@ impl TeamsClient {
     /// [`Error::Api`] when Graph refuses.
     pub async fn me(&self) -> Result<Profile> {
         self.graph.get("/me?$select=id,displayName").await
+    }
+
+    /// The people who match a search.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses.
+    pub async fn search_people(&self, query: &str) -> Result<Vec<Person>> {
+        Search::new(&self.beta_graph).people(query).await
+    }
+
+    /// The messages that match a search, across every chat.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when nobody is signed in, and
+    /// [`Error::Api`] when Graph refuses.
+    pub async fn search_messages(&self, query: &str) -> Result<Vec<MessageHit>> {
+        Search::new(&self.beta_graph).messages(query).await
     }
 
     /// The bytes of a picture hosted on Graph.

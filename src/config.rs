@@ -219,12 +219,38 @@ impl Default for UiConfig {
     }
 }
 
+/// Where the log goes and how much of it there is.
+///
+/// The log is written to a file beside the config, because the
+/// terminal belongs to the interface.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoggingConfig {
+    /// How much to write: `off`, `error`, `warn`, `info`,
+    /// `debug` or `trace`.
+    #[serde(default = "default_log_level")]
+    pub level: String,
+}
+
+fn default_log_level() -> String {
+    "info".to_string()
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: default_log_level(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
     #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
     pub graph: GraphConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
     #[serde(default)]
     pub ui: UiConfig,
     /// Where this config was loaded from. Not part of the file.

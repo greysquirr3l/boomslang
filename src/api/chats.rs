@@ -1185,7 +1185,7 @@ mod tests {
     use super::*;
 
     use crate::auth::lock_unpoisoned;
-    use crate::testkit::OrDie;
+    use crate::testkit::{Always, OrDie, block_on, first_request, recording, whole};
 
     fn message(content: &str, content_type: &str) -> ChatMessage {
         ChatMessage {
@@ -1580,67 +1580,6 @@ mod tests {
         assert_eq!(chat.label(), "chat 01234567");
     }
 
-    /// A bearer that always answers, for the test server to be asked by.
-    struct Always;
-
-    impl crate::auth::BearerSource for Always {
-        fn bearer(&self) -> crate::auth::CredentialFuture<'_> {
-            Box::pin(async move {
-                Ok(crate::auth::AccessToken::new(
-                    crate::auth::Redacted::new("token".to_string()),
-                    crate::auth::Audience::parse("https://graph.microsoft.com")?,
-                    Timestamp::now(),
-                ))
-            })
-        }
-    }
-
-    /// Runs a future to its end, on a runtime of its own.
-    fn block_on<F: std::future::Future>(future: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .or_die("a runtime")
-            .block_on(future)
-    }
-
-    /// A server on the loopback that records what it was asked, and
-    /// answers with the given body.
-    fn recording(body: &str) -> (String, Arc<Mutex<Vec<String>>>) {
-        let answer = body.to_string();
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let sink = asked.clone();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").or_die("a port to bind");
-        let port = listener.local_addr().or_die("an address").port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
-                let mut request = Vec::new();
-                let mut chunk = [0_u8; 1024];
-                // The request is whole when the body has arrived.
-                while !whole(&request) {
-                    let read = std::io::Read::read(&mut stream, &mut chunk).unwrap_or(0);
-                    let Some(piece) = chunk.get(..read) else {
-                        break;
-                    };
-                    if read == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(piece);
-                }
-                let request = String::from_utf8_lossy(&request).to_string();
-                lock_unpoisoned(&sink).push(request);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
-                    answer.len()
-                );
-                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
-                let _ = std::io::Write::flush(&mut stream);
-            }
-        });
-        (format!("http://127.0.0.1:{port}"), asked)
-    }
-
     /// A server on the loopback that answers a delta round: the first
     /// request gets a link to the rest of the round, the second the
     /// cursor for the round after it.
@@ -1743,35 +1682,6 @@ mod tests {
             asked.first().cloned().or_die("a request")
         };
         assert!(request.starts_with("GET /cursor "), "{request}");
-    }
-
-    /// Whether the request read so far is the whole one: the headers,
-    /// and the body they promised.
-    fn whole(request: &[u8]) -> bool {
-        let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
-            return false;
-        };
-        let Some(headers) = request.get(..at).map(String::from_utf8_lossy) else {
-            return false;
-        };
-        let length = headers
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                if name.trim().eq_ignore_ascii_case("content-length") {
-                    value.trim().parse::<usize>().ok()
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-        request.len() >= at + 4 + length
-    }
-
-    /// The request the server was asked, the first one.
-    fn first_request(asked: &Arc<Mutex<Vec<String>>>) -> String {
-        let asked = lock_unpoisoned(asked);
-        asked.first().cloned().or_die("a request")
     }
 
     #[test]

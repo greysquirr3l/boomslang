@@ -163,7 +163,9 @@ impl GraphClient {
         // A rate limit is not a failure but an instruction, and it
         // carries its own length of time.
         if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(self.note_throttle(resp).await);
+            let err = self.note_throttle(resp).await;
+            tracing::warn!(error = %err, "the service asked us to slow down");
+            return Err(err);
         }
         let body = resp.text().await.unwrap_or_default();
         let (code, message) = match serde_json::from_str::<GraphErrorEnvelope>(&body) {
@@ -180,6 +182,7 @@ impl GraphClient {
         })
     }
 
+    #[tracing::instrument(name = "graph.get", skip_all, fields(path = %path))]
     pub async fn get<T: DeserializeOwned + Send>(&self, path: &str) -> Result<T> {
         self.hold()?;
         let authorization = self.authorization().await?;
@@ -199,6 +202,7 @@ impl GraphClient {
     ///
     /// The url may be absolute, which is how the hosted content of a
     /// message is reached.
+    #[tracing::instrument(name = "graph.bytes", skip_all, fields(path = %url_path(url)))]
     pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>> {
         self.hold()?;
         let authorization = self.authorization().await?;
@@ -212,6 +216,7 @@ impl GraphClient {
         Ok(resp.bytes().await?.into())
     }
 
+    #[tracing::instrument(name = "graph.post", skip_all, fields(path = %path))]
     pub async fn post<B: Serialize + ?Sized + Send + Sync, T: DeserializeOwned + Send>(
         &self,
         path: &str,
@@ -234,6 +239,7 @@ impl GraphClient {
 
     /// POST a body to an endpoint that answers with no content, such as
     /// `204 No Content`.
+    #[tracing::instrument(name = "graph.post", skip_all, fields(path = %path))]
     pub async fn post_no_content<B: Serialize + ?Sized + Send + Sync>(
         &self,
         path: &str,
@@ -254,6 +260,7 @@ impl GraphClient {
 
     /// POST to an endpoint that takes no body and answers with no
     /// content, such as `204 No Content`.
+    #[tracing::instrument(name = "graph.post", skip_all, fields(path = %path))]
     pub async fn post_nothing(&self, path: &str) -> Result<()> {
         self.hold()?;
         let authorization = self.authorization().await?;
@@ -267,6 +274,7 @@ impl GraphClient {
         Ok(())
     }
 
+    #[tracing::instrument(name = "graph.post", skip_all, fields(path = %path))]
     pub async fn post_empty<T: DeserializeOwned + Send>(&self, path: &str) -> Result<T> {
         self.hold()?;
         let authorization = self.authorization().await?;
@@ -282,6 +290,7 @@ impl GraphClient {
         Ok(value)
     }
 
+    #[tracing::instrument(name = "graph.delete", skip_all, fields(path = %path))]
     pub async fn delete(&self, path: &str) -> Result<()> {
         self.hold()?;
         let authorization = self.authorization().await?;
@@ -294,6 +303,14 @@ impl GraphClient {
         let _ = self.check(resp).await?;
         Ok(())
     }
+}
+
+/// The path of a url, without its query.
+///
+/// A preauthenticated url carries its ticket in the query, and the log
+/// is a file on disk. The path alone says enough.
+fn url_path(url: &str) -> &str {
+    url.split('?').next().unwrap_or(url)
 }
 
 /// How long to wait after being told to slow down.

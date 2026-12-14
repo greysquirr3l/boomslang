@@ -34,6 +34,8 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "process", "sync", "time", "signal"] }
 toml = "1.2.3"
 tracing = "0.1.44"
+# The subscriber that writes the log out.
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 unicode-width = "0.2.3"
 url = "2.5.4"
 
