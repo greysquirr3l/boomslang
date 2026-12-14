@@ -31,6 +31,7 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "Channel.ReadBasic.All",
     "ChannelMessage.Send",
     "Presence.Read.All",
+    "Calendars.Read",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

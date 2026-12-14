@@ -1,3 +1,4 @@
+pub mod calendar;
 pub mod calls;
 pub mod channels;
 pub mod chats;
