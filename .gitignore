@@ -9,9 +9,11 @@
 .vscode/*.bak*
 
 # The local configuration and the session it names are owner-only and
-# machine-specific. A copy of this tree must not carry either.
-config.toml
-session.json
+# machine-specific. A copy of this tree must not carry either. They are
+# named at the root, so the cargo configuration under .cargo, which
+# holds the lint profile the hook and CI run, stays in the tree.
+/config.toml
+/session.json
 
 # A superseded copy of the provenance manifest. The manifest is recorded
 # afresh rather than edited, so an older copy is stale by definition.
