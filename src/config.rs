@@ -9,8 +9,8 @@ use crate::error::{Error, Result};
 /// Graph surface boomslang uses.
 ///
 /// They cover reading and hiding chats, sending chat messages, listing
-/// your teams and their channels, posting in channels, reading presence
-/// and reading the signed-in user.
+/// your teams and their channels, posting in channels, reading presence,
+/// reading the signed-in user, and the files a chat keeps.
 ///
 /// `Chat.ReadWrite` replaces `Chat.Read` rather than joining it: hiding a
 /// chat needs it, and it covers reading. `Chat.Create` is what starting
@@ -32,6 +32,7 @@ pub const DEFAULT_SCOPES: &[&str] = &[
     "ChannelMessage.Send",
     "Presence.Read.All",
     "Calendars.Read",
+    "Files.ReadWrite",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -559,6 +560,9 @@ mod tests {
         assert!(DEFAULT_SCOPES.contains(&"Chat.ReadWrite"));
         assert!(DEFAULT_SCOPES.contains(&"ChatMessage.Send"));
         assert!(DEFAULT_SCOPES.contains(&"Presence.Read.All"));
+        // The files of a chat live in the person's own drive, so a
+        // file can be put there without an administrator.
+        assert!(DEFAULT_SCOPES.contains(&"Files.ReadWrite"));
         // Chat.ReadWrite covers reading; asking for both is noise.
         assert!(!DEFAULT_SCOPES.contains(&"Chat.Read"));
         // Nothing that takes an administrator's consent: a first sign-in

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -14,6 +15,7 @@ use crate::cache::{History, MessageCache, Older};
 use crate::images;
 use crate::mentions::DraftMention;
 use crate::notify::Notifier;
+use crate::tui::files::{Attachment, FileBrowser};
 use crate::tui::fuzzy;
 use crate::tui::mentions::{Candidate, MentionPicker};
 use crate::tui::reactions::ReactionPicker;
@@ -55,6 +57,8 @@ pub enum Overlay {
     Reactions(ReactionPicker),
     /// Your own presence and status message.
     Status(StatusPicker),
+    /// The files to attach to a message.
+    Files(FileBrowser),
     /// The keyboard reference.
     Help,
     /// A question to answer before something that cannot be undone.
@@ -131,6 +135,11 @@ pub struct Outgoing {
     pub queued: Instant,
     /// The message this one quotes, when it quotes one.
     pub quote: Option<String>,
+    /// The files that go with it, when there are any.
+    ///
+    /// They are held here so that a message that could not be sent
+    /// gives them back rather than losing them.
+    pub attachments: Vec<Attachment>,
 }
 
 /// How long a freshly arrived message glows.
@@ -166,6 +175,13 @@ pub struct App {
     pub compose: TextEditor,
     /// The people the compose box mentions, waiting to be sent.
     pub compose_mentions: Vec<DraftMention>,
+    /// The files that go with the message being written.
+    pub attachments: Vec<Attachment>,
+    /// The chat those files were chosen for.
+    ///
+    /// They belong to the conversation they were chosen in, so they
+    /// are dropped when another chat is opened.
+    pub staged_for: Option<String>,
     /// Who the message being written is for.
     pub addressee: Addressee,
     pub focus: Focus,
@@ -268,6 +284,11 @@ pub struct App {
     ///
     /// A click on one of them chooses that state.
     pub status_rows: Vec<(Rect, &'static str)>,
+    /// Where each entry of the file browser was drawn, and which row of
+    /// the browser it is.
+    ///
+    /// A click on one of them picks the file.
+    pub file_rows: Vec<(Rect, usize)>,
     /// Whether the terminal window has focus.
     pub term_focused: bool,
     /// Whether the app holds the mouse. When it does not, the terminal
@@ -320,6 +341,8 @@ impl App {
             selected: 0,
             compose: TextEditor::default(),
             compose_mentions: Vec::new(),
+            attachments: Vec::new(),
+            staged_for: None,
             addressee: Addressee::default(),
             focus: Focus::Chats,
             status: "starting".to_string(),
@@ -374,6 +397,7 @@ impl App {
             compose_area: Rect::default(),
             presence_area: Rect::default(),
             status_rows: Vec::new(),
+            file_rows: Vec::new(),
             term_focused: true,
             mouse: true,
             delta_works: true,
@@ -931,6 +955,19 @@ impl App {
         self.new_below = 0;
         self.divider = None;
         self.selected_thread = None;
+        // The files that were chosen belong to the chat they were
+        // chosen in, so they go when another chat is opened.
+        if let Some(staged) = self.staged_for.clone()
+            && self.selected_chat_id().as_deref() != Some(staged.as_str())
+        {
+            self.attachments.clear();
+            self.staged_for = None;
+            self.toast(
+                ToastKind::Info,
+                "Files dropped",
+                "they were for the chat you left",
+            );
+        }
         // The cursor and the quote belong to the chat that was open.
         self.focused = None;
         self.message_rows.clear();
@@ -1147,6 +1184,28 @@ impl App {
             text,
             queued: Instant::now(),
             quote,
+            attachments: Vec::new(),
+        });
+        self.cue(Cue::Sent);
+        self.scroll_to_latest();
+        self.next_outgoing
+    }
+
+    /// Queue a message that carries files, and show it straight away.
+    pub fn enqueue_files(
+        &mut self,
+        chat_id: String,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> u64 {
+        self.next_outgoing += 1;
+        self.outbox.push(Outgoing {
+            id: self.next_outgoing,
+            chat_id,
+            text,
+            queued: Instant::now(),
+            quote: None,
+            attachments,
         });
         self.cue(Cue::Sent);
         self.scroll_to_latest();
@@ -1157,6 +1216,50 @@ impl App {
     pub fn dequeue(&mut self, id: u64) -> Option<Outgoing> {
         let index = self.outbox.iter().position(|o| o.id == id)?;
         Some(self.outbox.remove(index))
+    }
+
+    /// Put files on the list of what goes with the message.
+    ///
+    /// A file that is already on the list is not put on it twice.
+    pub fn stage(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            let Some(name) = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+            else {
+                continue;
+            };
+            if self.attachments.iter().any(|file| file.path == *path) {
+                continue;
+            }
+            let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+            self.attachments.push(Attachment {
+                name,
+                path: path.clone(),
+                size,
+            });
+        }
+        if !self.attachments.is_empty() {
+            self.staged_for = self.selected_chat_id();
+        }
+    }
+
+    /// Take the last file off the list, and say whether there was one.
+    pub fn unstage_last(&mut self) -> bool {
+        let removed = self.attachments.pop().is_some();
+        if self.attachments.is_empty() {
+            self.staged_for = None;
+        }
+        removed
+    }
+
+    /// The rows under the title that say what the message is: who it
+    /// is for, what it answers, and the files that go with it.
+    #[must_use]
+    pub fn note_rows(&self) -> usize {
+        usize::from(self.is_new_chat())
+            + usize::from(self.quote.is_some())
+            + usize::from(!self.attachments.is_empty())
     }
 
     /// Mark messages as just arrived, so they glow.
@@ -1236,7 +1339,8 @@ impl App {
             | Overlay::Confirm(_)
             | Overlay::Mentions(_)
             | Overlay::Reactions(_)
-            | Overlay::Status(_) => {
+            | Overlay::Status(_)
+            | Overlay::Files(_) => {
                 return None;
             }
             Overlay::Help => {
@@ -1565,6 +1669,25 @@ mod tests {
         }
         app.set_chats(chats);
         app
+    }
+
+    #[test]
+    fn the_files_go_when_another_chat_is_opened() {
+        let mut app = three_chats();
+        app.stage(&[PathBuf::from("/tmp/notes.txt")]);
+        assert_eq!(app.attachments.len(), 1);
+
+        app.select(1);
+        assert_eq!(app.attachments.len(), 0);
+    }
+
+    #[test]
+    fn the_files_stay_when_the_same_chat_is_still_the_one_that_is_open() {
+        let mut app = three_chats();
+        app.stage(&[PathBuf::from("/tmp/notes.txt")]);
+        // The same chat again: nothing has changed, so nothing is lost.
+        app.select(0);
+        assert_eq!(app.attachments.len(), 1);
     }
 
     #[test]

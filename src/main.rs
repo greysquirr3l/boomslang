@@ -30,6 +30,7 @@ use boomslang::api::channels::ChannelRef;
 use boomslang::api::chats::{
     Chat, ChatMessage, DeltaRound, MessagePage, OutgoingMessage, Profile, UserIdentity, Viewpoint,
 };
+use boomslang::api::files::Upload;
 use boomslang::api::presence::{self, UserPresence};
 use boomslang::auth::authorization_code::open_in_browser;
 use boomslang::auth::source::AccessToken;
@@ -42,6 +43,7 @@ use boomslang::mentions::DraftMention;
 use boomslang::notify::{Channel, Notifier, Protocol};
 use boomslang::teams::TeamsClient;
 use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
+use boomslang::tui::files::{Attachment, BrowserAction, FileBrowser};
 use boomslang::tui::mentions::{Candidate, MentionAction, MentionPicker};
 use boomslang::tui::reactions::{ReactionAction, ReactionPicker};
 use boomslang::tui::sidebar::SidebarHit;
@@ -245,7 +247,7 @@ enum AppEvent {
     ChatCreated(Box<Chat>, Box<ChatMessage>),
     /// The chat could not be made, or its first message could not be
     /// sent. The words go back into the compose box.
-    NewChatFailed(String, String),
+    NewChatFailed(String, String, Vec<Attachment>),
     /// A picture finished downloading.
     Image(String, Thumb, Option<String>),
     /// A picture could not be fetched.
@@ -320,6 +322,8 @@ enum Action {
     NewChat,
     /// React to the message under the cursor, with this reaction.
     React(String),
+    /// Open the browser of the files on this machine.
+    Attach,
     /// Delete the message under the cursor; already confirmed.
     Delete(String, String),
     Quit,
@@ -1511,6 +1515,42 @@ fn handle_status_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     }
 }
 
+/// Open the browser of the files on this machine.
+///
+/// The files that are chosen go with the next message, and are shown
+/// under the compose box until it is sent.
+fn open_files(app: &mut App) {
+    open_overlay(app, Overlay::Files(FileBrowser::new(&FileBrowser::start())));
+}
+
+/// Keys while the browser is open: move, mark, pick, or give up.
+fn handle_files_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    let action = match &mut app.overlay {
+        Overlay::Files(browser) => browser.update(key),
+        _ => BrowserAction::None,
+    };
+    match action {
+        BrowserAction::Chosen(paths) => {
+            app.overlay = Overlay::None;
+            app.stage(&paths);
+            let count = app.attachments.len();
+            let (title, body) = if count == 1 {
+                ("File attached", "it goes with the next message")
+            } else {
+                ("Files attached", "they go with the next message")
+            };
+            app.toast(ToastKind::Info, title, body);
+            app.focus = Focus::Compose;
+            None
+        }
+        BrowserAction::Cancelled => {
+            app.overlay = Overlay::None;
+            None
+        }
+        BrowserAction::None => None,
+    }
+}
+
 /// Open the picker that sets your own presence and status message.
 fn open_status(app: &mut App) {
     let presence = app.my_presence().cloned();
@@ -1552,6 +1592,9 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     if matches!(app.overlay, Overlay::Status(_)) {
         return handle_status_key(app, key);
     }
+    if matches!(app.overlay, Overlay::Files(_)) {
+        return handle_files_key(app, key);
+    }
     let palette = matches!(app.overlay, Overlay::Commands(_));
     let Some(cornichon::domain::MenuAction::Selected(item)) = app.handle_overlay_key(key) else {
         return None;
@@ -1581,6 +1624,10 @@ fn handle_global_key(app: &mut App, key: KeyEvent) -> ControlFlow<Option<Action>
         }
         KeyCode::Char('f') if ctrl => {
             start_search(app);
+            ControlFlow::Break(None)
+        }
+        KeyCode::Char('o') if ctrl => {
+            open_files(app);
             ControlFlow::Break(None)
         }
         KeyCode::PageUp => ControlFlow::Break(scroll_up(app, app.page())),
@@ -1746,6 +1793,13 @@ fn handle_compose_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         open_mentions(app);
         return None;
     }
+    // On an empty message, backspace takes the last file off the list.
+    if key.code == KeyCode::Backspace
+        && app.compose.text().is_empty()
+        && app.unstage_last()
+    {
+        return None;
+    }
     // In a new chat, the backspace on an empty message changes who the
     // chat is for.
     if app.is_new_chat()
@@ -1831,6 +1885,9 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
 /// A click inside the status picker: a state under the cursor is
 /// chosen, and the status is set.
 fn handle_overlay_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
+    if matches!(app.overlay, Overlay::Files(_)) {
+        return handle_files_mouse(app, mouse);
+    }
     if !matches!(app.overlay, Overlay::Status(_)) {
         return None;
     }
@@ -1853,6 +1910,21 @@ fn handle_overlay_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
         }
         StatusAction::Cancelled | StatusAction::None => None,
     }
+}
+
+/// A click in the browser: the entry that was clicked is taken.
+fn handle_files_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
+    if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return None;
+    }
+    let at = Position::new(mouse.column, mouse.row);
+    let (_, row) = app.file_rows.iter().find(|(area, _)| area.contains(at))?;
+    let row = *row;
+    let Overlay::Files(browser) = &mut app.overlay else {
+        return None;
+    };
+    browser.click_at(row);
+    None
 }
 
 /// Fold a sidebar section away, or open it again.
@@ -1881,6 +1953,7 @@ fn command_action(name: &str) -> Action {
         "/pin" => Action::TogglePin,
         "/hide" => Action::ToggleHidden,
         "/leave" => Action::AskLeave,
+        "/attach" => Action::Attach,
         other if other.starts_with("/theme") => {
             Some(arg("/theme")).filter(|s| !s.is_empty()).map_or(Action::Theme(None), |t| Action::Theme(Some(t)))
         }
@@ -1955,6 +2028,7 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
         Action::OpenLink => open_link(app),
         Action::ToggleMouse => toggle_mouse(app),
         Action::React(reaction) => react(app, ctx, &reaction),
+        Action::Attach => open_files(app),
         Action::Delete(chat_id, message_id) => delete_message(app, ctx, chat_id, message_id),
     }
     Ok(())
@@ -2163,6 +2237,10 @@ fn send(app: &mut App, ctx: &Ctx, text: String) {
         app.fail("select a chat first");
         return;
     };
+    if !app.attachments.is_empty() {
+        send_with_files(app, ctx, chat_id, text);
+        return;
+    }
     // A reply that quotes a message goes out as a quote, so that Teams
     // shows what it answers.
     let quote = app.quote.take();
@@ -2200,6 +2278,151 @@ fn send(app: &mut App, ctx: &Ctx, text: String) {
     }
 }
 
+/// Send a message with files on it.
+///
+/// The files go up to the drive first, and the message that points at
+/// them goes out with them: one message carries the words and the
+/// files together.
+fn send_with_files(app: &mut App, ctx: &Ctx, chat_id: String, text: String) {
+    if app.quote.take().is_some() {
+        // A reply that quotes a message goes out through another
+        // endpoint, and that one carries no files.
+        app.toast(
+            ToastKind::Info,
+            "Quote dropped",
+            "a message with files cannot answer another one",
+        );
+    }
+    let attachments = std::mem::take(&mut app.attachments);
+    app.staged_for = None;
+    let paths: Vec<PathBuf> = attachments.iter().map(|file| file.path.clone()).collect();
+    let names: Vec<String> = attachments.iter().map(|file| file.name.clone()).collect();
+    let message = boomslang::mentions::compose(&text, &app.compose_mentions);
+    app.compose_mentions.clear();
+    let id = app.enqueue_files(chat_id.clone(), text.clone(), attachments);
+
+    // A channel keeps its files in the team's SharePoint library; a
+    // chat keeps them in the person's own drive.
+    let channel = channel_of(app, &chat_id);
+    // In a channel, a picked thread gets the message; otherwise it is
+    // a new post.
+    let reply_to = channel.as_ref().and_then(|_| app.selected_thread.clone());
+    let target = channel.map(|channel| ChannelTarget {
+        channel,
+        reply_to: reply_to.clone(),
+    });
+
+    let Some(client) = ctx.client.clone() else {
+        send_files_in_demo(ctx, chat_id, text, id, names, reply_to);
+        return;
+    };
+    app.status = "uploading…".to_string();
+    spawn_upload(client, ctx.tx.clone(), id, chat_id, target, paths, message);
+}
+
+/// Send a message with files on it, in the demo.
+///
+/// There is no drive to put the files in, so the message is made here
+/// with the files named on it.
+fn send_files_in_demo(
+    ctx: &Ctx,
+    chat_id: String,
+    text: String,
+    id: u64,
+    names: Vec<String>,
+    reply_to: Option<String>,
+) {
+    let tx = ctx.tx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(650)).await;
+        let mut message = boomslang::tui::demo::sent_with_files(&text, id, &names);
+        message.reply_to_id = reply_to;
+        drop(tx.send(AppEvent::Sent(id, chat_id, Box::new(message))));
+    });
+}
+
+/// A channel, and the thread the message is in.
+///
+/// A channel keeps its files in the team's `SharePoint` library, in the
+/// folder that backs it, and not in the drive of the signed-in person,
+/// which is where the files of a chat live.
+struct ChannelTarget {
+    /// The channel itself.
+    channel: ChannelRef,
+    /// The thread the message replies in, when a thread is picked.
+    reply_to: Option<String>,
+}
+
+/// Put the files up, and send the message that points at them.
+fn spawn_upload(
+    client: Arc<TeamsClient>,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    outgoing: u64,
+    chat_id: String,
+    target: Option<ChannelTarget>,
+    paths: Vec<PathBuf>,
+    message: OutgoingMessage,
+) {
+    let channel = target.is_some();
+    tokio::spawn(async move {
+        let event = match upload_to(&client, &chat_id, target.as_ref(), &paths, &message).await {
+            Ok(message) => AppEvent::Sent(outgoing, chat_id, Box::new(message)),
+            Err(err) => {
+                // The files of a channel live in the team's SharePoint
+                // library, and that is a permission of its own.
+                let reason = if channel {
+                    needs_scope(&err, "Sites.ReadWrite.All", true)
+                } else {
+                    describe(&err)
+                };
+                AppEvent::SendFailed(outgoing, reason)
+            }
+        };
+        drop(tx.send(event));
+    });
+}
+
+/// Read the files and put them in the conversation, under the message
+/// that points at them.
+async fn upload_to(
+    client: &TeamsClient,
+    chat_id: &str,
+    target: Option<&ChannelTarget>,
+    paths: &[PathBuf],
+    message: &OutgoingMessage,
+) -> boomslang::error::Result<ChatMessage> {
+    let files = read_files(paths).await?;
+    match target {
+        Some(target) => {
+            client
+                .upload_to_channel(
+                    &target.channel,
+                    target.reply_to.as_deref(),
+                    &files,
+                    message,
+                )
+                .await
+        }
+        None => client.upload_files(chat_id, &files, message).await,
+    }
+}
+
+/// The bytes of the files, read from this machine.
+async fn read_files(paths: &[PathBuf]) -> boomslang::error::Result<Vec<Upload>> {
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(boomslang::error::Error::Io)?;
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        files.push(Upload::new(name, bytes));
+    }
+    Ok(files)
+}
+
 /// Send the first message of a chat that does not exist yet.
 ///
 /// The chat is made first, then the message goes into it. When the chat
@@ -2220,6 +2443,9 @@ fn send_new_chat(app: &mut App, ctx: &Ctx, text: String) {
     app.status = "starting the chat…".to_string();
     let message = boomslang::mentions::compose(&text, &app.compose_mentions);
     app.compose_mentions.clear();
+    let attachments = std::mem::take(&mut app.attachments);
+    app.staged_for = None;
+    let paths: Vec<PathBuf> = attachments.iter().map(|file| file.path.clone()).collect();
     let tx = ctx.tx.clone();
     tokio::spawn(async move {
         let chat = match client.create_chat(&my_id, &recipient.user_id).await {
@@ -2232,14 +2458,20 @@ fn send_new_chat(app: &mut App, ctx: &Ctx, text: String) {
                 } else {
                     needs_scope(&err, "Chat.Create", false)
                 };
-                let _ = tx.send(AppEvent::NewChatFailed(reason, text));
+                let _ = tx.send(AppEvent::NewChatFailed(reason, text, attachments));
                 return;
             }
         };
-        let sent = match client.send_message(&chat.id, &message).await {
+        // The files go into the chat that was just made.
+        let sent = if paths.is_empty() {
+            client.send_message(&chat.id, &message).await
+        } else {
+            upload_to(&client, &chat.id, None, &paths, &message).await
+        };
+        let sent = match sent {
             Ok(sent) => sent,
             Err(err) => {
-                let _ = tx.send(AppEvent::NewChatFailed(describe(&err), text));
+                let _ = tx.send(AppEvent::NewChatFailed(describe(&err), text, attachments));
                 return;
             }
         };
@@ -3125,6 +3357,11 @@ fn apply_event(app: &mut App, event: AppEvent) {
                 // Give the words back rather than lose them.
                 app.compose.set(&lost.text);
                 app.quote = lost.quote;
+                // And the files that went with them.
+                if !lost.attachments.is_empty() {
+                    app.attachments = lost.attachments;
+                    app.staged_for = app.selected_chat_id();
+                }
             }
             app.fail(format!("not sent: {message}"));
         }
@@ -3170,8 +3407,12 @@ fn apply_event(app: &mut App, event: AppEvent) {
         AppEvent::Delta(round) => delta_arrived(app, round),
         AppEvent::DeltaRefused(detail) => delta_refused(app, &detail),
         AppEvent::ChatCreated(chat, message) => chat_created(app, &chat, *message),
-        AppEvent::NewChatFailed(reason, text) => {
+        AppEvent::NewChatFailed(reason, text, attachments) => {
             app.compose.set(&text);
+            if !attachments.is_empty() {
+                app.attachments = attachments;
+                app.staged_for = app.selected_chat_id();
+            }
             app.fail(reason);
         }
         AppEvent::Throttled {
@@ -4129,11 +4370,29 @@ mod tests {
         app.start_new_chat();
         apply_event(
             &mut app,
-            AppEvent::NewChatFailed("not allowed".into(), "hello there".into()),
+            AppEvent::NewChatFailed("not allowed".into(), "hello there".into(), Vec::new()),
         );
 
         assert_eq!(app.compose.text(), "hello there");
         assert!(app.is_new_chat());
+    }
+
+    #[test]
+    fn a_chat_that_cannot_be_made_gives_the_files_back() {
+        let mut app = app_with_chats();
+        app.start_new_chat();
+        let file = Attachment {
+            name: "notes.txt".into(),
+            path: PathBuf::from("/tmp/notes.txt"),
+            size: 12,
+        };
+        apply_event(
+            &mut app,
+            AppEvent::NewChatFailed("not allowed".into(), String::new(), vec![file]),
+        );
+
+        assert_eq!(app.attachments.len(), 1);
+        assert_eq!(app.attachments.first().map(|f| f.name.clone()), Some("notes.txt".to_string()));
     }
 
     #[test]
@@ -4700,6 +4959,109 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Esc));
         assert!(app.quote.is_none());
         assert_eq!(app.focus, Focus::Chats);
+    }
+
+    #[test]
+    fn the_control_o_key_opens_the_browser() {
+        let mut app = app_with_chats();
+        let key = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        let _ = handle_key(&mut app, key);
+        assert!(matches!(app.overlay, Overlay::Files(_)));
+    }
+
+    #[test]
+    fn the_control_o_key_opens_the_browser_from_the_compose_box() {
+        let mut app = app_with_chats();
+        app.focus = Focus::Compose;
+        let key = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        let _ = handle_key(&mut app, key);
+        assert!(matches!(app.overlay, Overlay::Files(_)));
+    }
+
+    #[test]
+    fn the_attach_command_opens_the_browser() {
+        assert!(matches!(command_action("/attach"), Action::Attach));
+    }
+
+    #[test]
+    fn a_file_that_is_picked_goes_with_the_message() {
+        let mut app = app_with_chats();
+        let dir = std::env::temp_dir().join(format!("boomslang-main-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok(), "a folder");
+        assert!(std::fs::write(dir.join("notes.txt"), b"notes").is_ok(), "a file");
+        app.overlay = Overlay::Files(FileBrowser::new(&dir));
+        // Past the folder above, onto the file.
+        let _ = handle_key(&mut app, key(KeyCode::Down));
+        let _ = handle_key(&mut app, key(KeyCode::Enter));
+        assert!(matches!(app.overlay, Overlay::None));
+        assert_eq!(app.attachments.len(), 1);
+        assert_eq!(
+            app.attachments.first().map(|file| file.name.clone()),
+            Some("notes.txt".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_message_with_files_goes_out_with_them() {
+        let mut app = app_with_chats();
+        app.stage(&[PathBuf::from("/tmp/notes.txt")]);
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(runtime) => runtime,
+            Err(err) => unreachable!("a runtime: {err}"),
+        };
+        runtime.block_on(async {
+            let ctx = demo_ctx();
+            if dispatch(Action::Send("here it is".into()), &ctx, &mut app).is_err() {
+                unreachable!("it is sent");
+            }
+        });
+        let Some(outgoing) = app.outbox.first() else {
+            unreachable!("a message on its way");
+        };
+        assert_eq!(outgoing.text, "here it is");
+        assert_eq!(outgoing.attachments.len(), 1);
+        // The files are on their way, so they are off the compose box.
+        assert_eq!(app.attachments.len(), 0);
+    }
+
+    #[test]
+    fn a_channel_takes_the_files_too() {
+        let mut app = in_general();
+        app.stage(&[PathBuf::from("/tmp/notes.txt")]);
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(runtime) => runtime,
+            Err(err) => unreachable!("a runtime: {err}"),
+        };
+        runtime.block_on(async {
+            let ctx = demo_ctx();
+            if dispatch(Action::Send("here it is".into()), &ctx, &mut app).is_err() {
+                unreachable!("it is sent");
+            }
+        });
+        // The message is on its way, with the file on it.
+        let Some(outgoing) = app.outbox.first() else {
+            unreachable!("a message on its way");
+        };
+        assert_eq!(outgoing.text, "here it is");
+        assert_eq!(outgoing.attachments.len(), 1);
+        // The files are on their way, so they are off the compose box.
+        assert_eq!(app.attachments.len(), 0);
+    }
+
+    #[test]
+    fn a_message_that_could_not_be_sent_gives_the_files_back() {
+        let mut app = app_with_chats();
+        let file = Attachment {
+            name: "notes.txt".into(),
+            path: PathBuf::from("/tmp/notes.txt"),
+            size: 12,
+        };
+        let id = app.enqueue_files("alpha".into(), "here it is".into(), vec![file]);
+        apply_event(&mut app, AppEvent::SendFailed(id, "the service said no".into()));
+
+        assert_eq!(app.compose.text(), "here it is");
+        assert_eq!(app.attachments.len(), 1);
     }
 
     #[test]

@@ -116,6 +116,20 @@ and call signalling — in the terminal.
   face, and the issue that tracks the work is
   [#5](https://github.com/greysquirr3l/boomslang/issues/5). People are
   drawn with their initials until then.
+- **Files.** `^O` (or `/attach`) opens a browser of the files on this
+  machine: the folders and the files beside the cursor, a filter that
+  narrows them as you type (`rep` finds `report.pdf`), and `space`
+  to mark several so they go out together. The files are shown under
+  the compose box, and `Enter` sends them with whatever you have
+  written — one message carries the words and the files. `⌫` on an
+  empty compose box takes the last file off. The files are put in the
+  chat's own folder in OneDrive, and a file of the same name is
+  renamed rather than replacing the one that is already there. A
+  channel keeps its files in the team's SharePoint library instead, in
+  the folder that backs the channel, and a reply in a thread takes them
+  with it. A file in a chat needs `Files.ReadWrite`; a file in a
+  channel needs `Sites.ReadWrite.All`, which an administrator has to
+  consent to. Without them the app says which permission is missing.
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
   focus panes. Clicking a section heading folds that section away, and
   clicking it again opens it — the arrow beside the name says which way
@@ -215,6 +229,7 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | `Channel.ReadBasic.All` | their channels |
    | `ChannelMessage.Send` | post and reply in channels |
    | `Calendars.Read` | the calendar |
+   | `Files.ReadWrite` | attaching a file in a chat, which lives in the chat's own folder |
 
    **Delegated permissions that take an administrator's consent.** They
    are asked for only when the feature is wanted, so they are not in the
@@ -225,6 +240,7 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | --- | --- | --- |
    | `ChatMember.ReadWrite` | leaving a chat (`X`) | yes |
    | `ChannelMessage.Read.All` | reading channel threads | yes |
+   | `Sites.ReadWrite.All` | attaching a file in a channel, which lives in the team's SharePoint library | yes |
 
    **Application permissions.** These are the application's own token,
    from the client-credentials grant, so they need a client secret on the
@@ -267,7 +283,7 @@ The config lives at `~/.config/boomslang/config.toml`:
 [auth]
 client_id = "00000000-0000-0000-0000-000000000000"   # your app registration
 tenant = "common"                                    # or a tenant id
-scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "Chat.Create", "ChatMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send", "Presence.Read.All", "Calendars.Read"]
+scopes = ["offline_access", "openid", "profile", "User.Read", "Chat.ReadWrite", "Chat.Create", "ChatMessage.Send", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Send", "Presence.Read.All", "Calendars.Read", "Files.ReadWrite"]
 client_secret = "…only for the call paths…"          # optional
 
 [graph]
@@ -546,8 +562,9 @@ src/
 | `m` | hand the mouse back to the terminal, to select and copy text |
 | `T` `E` `z` | theme, motion, density |
 | `r` | reload |
-| `/` | command palette — themes, motion, density, `/open <id>`, `/call <id>`, `/status`, `/logout`, `/quit` |
+| `/` | command palette — themes, motion, density, `/open <id>`, `/call <id>`, `/status`, `/attach`, `/logout`, `/quit` |
 | `^P` | jump to a chat |
+| `^O` | attach a file to the message |
 | `q` `^C` | quit |
 
 The look — palettes, motion, the splash, bubbles, rich text, the editor,

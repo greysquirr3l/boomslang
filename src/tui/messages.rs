@@ -57,7 +57,7 @@ pub struct View<'a> {
     pub divider: Option<Timestamp>,
     /// Your messages still on their way, oldest first, with how long
     /// each has been waiting.
-    pub outbox: Vec<(&'a str, f32)>,
+    pub outbox: Vec<(String, f32)>,
     /// How brightly each just-arrived message glows.
     pub glow: &'a HashMap<String, f32>,
     pub t: f32,
@@ -1352,7 +1352,7 @@ mod tests {
         let h = history(vec![message("1", "Steven Baker", 7, "<p>hi</p>")]);
         let glow = HashMap::new();
         let mut v = view(&h, &glow, 40);
-        v.outbox = vec![("on my way", 0.0)];
+        v.outbox = vec![("on my way".to_string(), 0.0)];
         let rows = text(&render(&v));
         assert!(rows.iter().any(|r| r.contains("on my way")));
         assert!(rows.iter().any(|r| r.contains("sending")));
