@@ -32,22 +32,83 @@ impl UserPresence {
     }
 }
 
+/// One of the states a person can be set to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct State {
+    /// The name a person would say.
+    pub name: &'static str,
+    /// How the state is shown.
+    pub label: &'static str,
+    /// The availability Graph expects.
+    pub availability: &'static str,
+    /// The activity Graph expects.
+    pub activity: &'static str,
+}
+
 /// The states a person can be set to, and what Graph wants for each.
 ///
-/// The first is the name a person would say; the second and third are
-/// the availability and the activity Graph expects. `Offline` is the
-/// odd one: its activity is `OffWork`.
-pub const STATES: &[(&str, &str, &str)] = &[
-    ("available", "Available", "Available"),
-    ("busy", "Busy", "Busy"),
-    ("inacall", "Busy", "InACall"),
-    ("inameeting", "InAMeeting", "InAMeeting"),
-    ("presenting", "Presenting", "Presenting"),
-    ("donotdisturb", "DoNotDisturb", "DoNotDisturb"),
-    ("berightback", "BeRightBack", "BeRightBack"),
-    ("away", "Away", "Away"),
-    ("offline", "Offline", "OffWork"),
-    ("outofoffice", "OutOfOffice", "OutOfOffice"),
+/// `Offline` is the odd one: its activity is `OffWork`.
+pub const STATES: &[State] = &[
+    State {
+        name: "available",
+        label: "Available",
+        availability: "Available",
+        activity: "Available",
+    },
+    State {
+        name: "busy",
+        label: "Busy",
+        availability: "Busy",
+        activity: "Busy",
+    },
+    State {
+        name: "inacall",
+        label: "In a call",
+        availability: "Busy",
+        activity: "InACall",
+    },
+    State {
+        name: "inameeting",
+        label: "In a meeting",
+        availability: "InAMeeting",
+        activity: "InAMeeting",
+    },
+    State {
+        name: "presenting",
+        label: "Presenting",
+        availability: "Presenting",
+        activity: "Presenting",
+    },
+    State {
+        name: "donotdisturb",
+        label: "Do not disturb",
+        availability: "DoNotDisturb",
+        activity: "DoNotDisturb",
+    },
+    State {
+        name: "berightback",
+        label: "Be right back",
+        availability: "BeRightBack",
+        activity: "BeRightBack",
+    },
+    State {
+        name: "away",
+        label: "Away",
+        availability: "Away",
+        activity: "Away",
+    },
+    State {
+        name: "offline",
+        label: "Offline",
+        availability: "Offline",
+        activity: "OffWork",
+    },
+    State {
+        name: "outofoffice",
+        label: "Out of office",
+        availability: "OutOfOffice",
+        activity: "OutOfOffice",
+    },
 ];
 
 /// The state a name asks for.
@@ -59,13 +120,29 @@ pub fn state(name: &str) -> Option<(&'static str, &'static str)> {
     let wanted = key(name);
     STATES
         .iter()
-        .find(|(n, _, _)| key(n) == wanted)
-        .map(|(_, availability, activity)| (*availability, *activity))
+        .find(|s| key(s.name) == wanted)
+        .map(|s| (s.availability, s.activity))
 }
 
 /// The names of the states, for an error that lists them.
 pub fn state_names() -> Vec<&'static str> {
-    STATES.iter().map(|(name, _, _)| *name).collect()
+    STATES.iter().map(|s| s.name).collect()
+}
+
+/// The state a presence stands for, if it is one of them.
+///
+/// Graph reports an availability and an activity, and the pair says
+/// which state it is: `Busy` on its own is the busy state, but `Busy`
+/// with `InACall` is the in-a-call one.
+pub fn state_for(presence: &str) -> Option<usize> {
+    let presence = presence.trim();
+    let (availability, activity) = presence.split_once(" (").map_or((presence, ""), |(a, rest)| {
+        (a, rest.strip_suffix(')').unwrap_or(rest))
+    });
+    STATES.iter().position(|s| {
+        s.availability.eq_ignore_ascii_case(availability)
+            && (activity.is_empty() || s.activity.eq_ignore_ascii_case(activity))
+    })
 }
 
 /// A name with its case, dashes and underscores dropped.
@@ -290,6 +367,38 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("text")
         );
+    }
+
+    #[test]
+    fn a_presence_says_which_state_it_is() {
+        assert_eq!(state_for("Away"), state_for("away"));
+        assert_eq!(
+            STATES.get(state_for("Away").unwrap_or(0)).map(|s| s.name),
+            Some("away")
+        );
+        assert_eq!(
+            STATES.get(state_for("Busy (InACall)").unwrap_or(0)).map(|s| s.name),
+            Some("inacall")
+        );
+        assert_eq!(
+            STATES.get(state_for("Offline (OffWork)").unwrap_or(0)).map(|s| s.name),
+            Some("offline")
+        );
+        assert_eq!(state_for("PresenceUnknown"), None);
+    }
+
+    #[test]
+    fn every_state_has_a_label_and_a_graph_pair() {
+        for entry in STATES {
+            assert_ne!(entry.name, "");
+            assert_ne!(entry.label, "");
+            assert_ne!(entry.availability, "");
+            assert_ne!(entry.activity, "");
+            assert_eq!(
+                state(entry.name),
+                Some((entry.availability, entry.activity))
+            );
+        }
     }
 
     #[test]

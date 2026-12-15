@@ -18,6 +18,7 @@ use crate::tui::fuzzy;
 use crate::tui::mentions::{Candidate, MentionPicker};
 use crate::tui::reactions::ReactionPicker;
 use crate::tui::sidebar::SidebarHit;
+use crate::tui::status::StatusPicker;
 
 /// Extra score for a search word found in a chat's own name rather than
 /// only among its members.
@@ -52,6 +53,8 @@ pub enum Overlay {
     Mentions(MentionPicker),
     /// The reactions a message can be given.
     Reactions(ReactionPicker),
+    /// Your own presence and status message.
+    Status(StatusPicker),
     /// The keyboard reference.
     Help,
     /// A question to answer before something that cannot be undone.
@@ -250,6 +253,11 @@ pub struct App {
     pub messages_area: Rect,
     /// Where the compose box was drawn, for clicks.
     pub compose_area: Rect,
+    /// Where the presence was drawn, for clicks.
+    ///
+    /// Clicking it opens the picker that sets the presence and the
+    /// status message.
+    pub presence_area: Rect,
     /// Whether the terminal window has focus.
     pub term_focused: bool,
     /// Whether the app holds the mouse. When it does not, the terminal
@@ -368,6 +376,7 @@ impl App {
             quote: None,
             messages_area: Rect::default(),
             compose_area: Rect::default(),
+            presence_area: Rect::default(),
             term_focused: true,
             mouse: true,
             delta_works: true,
@@ -1226,7 +1235,11 @@ impl App {
         let action = match &mut self.overlay {
             // A confirmation is answered in the key handler, which knows
             // what to do next.
-            Overlay::None | Overlay::Confirm(_) | Overlay::Mentions(_) | Overlay::Reactions(_) => {
+            Overlay::None
+            | Overlay::Confirm(_)
+            | Overlay::Mentions(_)
+            | Overlay::Reactions(_)
+            | Overlay::Status(_) => {
                 return None;
             }
             Overlay::Help => {
