@@ -74,9 +74,10 @@ and call signalling — in the terminal.
   switches, menus, theme changes and sends. `E` cycles full → reduced
   (transitions only) → off.
 - **Six themes.** `boomslang`, `synthwave`, `aurora`, `ember`, `daylight`
-  (light) and `mono`. `T` cycles them. Written in 24-bit colour and mapped
-  onto the 256-colour palette for terminals without it, Apple's Terminal
-  included. `NO_COLOR` selects `mono`.
+  (light) and `mono`. `T` cycles them. The one you choose is remembered, so
+  the next run starts in it. Written in 24-bit colour and mapped onto the
+  256-colour palette for terminals without it, Apple's Terminal included.
+  `NO_COLOR` selects `mono`.
 - **Search and compose.** `f` fuzzy-searches chats by name or member as you type (`gh` finds "Grace Hopper"), best match first, with the matched letters highlighted.
   The editor has a real cursor, word motions, multi-line messages
   (`⌥⏎`/`⇧⏎`), bracketed paste and `:shortcode:` emoji.
@@ -192,6 +193,7 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | `Chat.Create` | start a chat, one to one or with a group |
    | `ChatMessage.Send` | send messages, and quote one |
    | `Presence.Read.All` | presence |
+   | `Presence.ReadWrite` | setting your own presence and status message |
    | `Team.ReadBasic.All` | the teams you're in |
    | `Channel.ReadBasic.All` | their channels |
    | `ChannelMessage.Send` | post and reply in channels |
@@ -223,6 +225,10 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    grant the consent on the sign-in screen ("Consent on behalf of your
    organization") or under **API permissions → Grant admin consent**.
    Without it, the feature says which permission is missing.
+
+   Setting your own presence and your status message needs
+   `Presence.ReadWrite`, which is in the first table: a person can
+   consent to it for themselves.
 
    You can also leave this step out entirely. A permission that is not
    pre-registered is asked for on the consent screen the first time
@@ -258,7 +264,7 @@ level = "info"         # off, error, warn, info, debug or trace
 poll_seconds = 5
 page_size = 50
 cache = true            # keep loaded chats and messages on disk
-theme = "boomslang"     # synthwave, aurora, ember, daylight, mono
+theme = "boomslang"     # synthwave, aurora, ember, daylight, mono; a theme chosen in the app is remembered
 motion = "full"         # reduced = transitions only; off = nothing moves
 density = "cozy"        # compact = flat bubbles, one-line chat rows
 color = "auto"          # truecolor or 256 to override detection
@@ -412,7 +418,12 @@ boomslang logout              # forget the cached token
 boomslang chats               # list chats
 boomslang messages <chat-id>  # print a chat's messages
 boomslang send <chat-id> "hi"
-boomslang presence <user-id> [<user-id>…]
+boomslang presence <user-id> [<user-id>…]     # whose presence to show
+boomslang presence                            # your own presence
+boomslang presence --set busy                 # set your own availability
+boomslang presence --status "heads down"     # set your own status message
+boomslang presence --clear-status             # take the status message back
+boomslang presence --set busy --for 8h        # and for how long
 boomslang people <query>                      # find the people who match
 boomslang search <query>                      # find the messages that match
 boomslang files <chat-id> <message-id>         # the files a message carries
@@ -520,7 +531,7 @@ src/
 | `m` | hand the mouse back to the terminal, to select and copy text |
 | `T` `E` `z` | theme, motion, density |
 | `r` | reload |
-| `/` | command palette — themes, motion, density, `/open <id>`, `/call <id>`, `/logout`, `/quit` |
+| `/` | command palette — themes, motion, density, `/open <id>`, `/call <id>`, `/status`, `/logout`, `/quit` |
 | `^P` | jump to a chat |
 | `q` `^C` | quit |
 

@@ -8,6 +8,18 @@ versions follow [semantic versioning](https://semver.org/).
 
 ### Added
 
+- Your own presence and status message can be set. `boomslang presence
+  --set busy` sets the availability — available, busy, away,
+  donotdisturb, berightback, offline, and the rest — and
+  `boomslang presence --status "heads down"` sets the line under your
+  name. `--for 8h` says how long it lasts, and `--clear-status` takes
+  the message back. The command palette has the same thing:
+  `/status`, `/status busy`, `/status message heads down`. It needs
+  the `Presence.ReadWrite` permission, which a person can consent to
+  for themselves.
+- The theme you choose is remembered. `T` cycles the themes, and the
+  one you settle on is kept in the cache file, so the next run starts
+  in it instead of the one in the config file.
 - The delta query: Graph is asked, in one call, what changed in every
   chat, instead of one call for the chat on screen every few seconds.
   It is an application-only query, so it needs a client secret and
@@ -80,6 +92,11 @@ versions follow [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- The command palette filters again. Its filter was seeded with the "/"
+  that opens it, while every command's name was compared without its
+  slash, so nothing ever matched: the list came up empty and the
+  palette did nothing. The "/" is drawn in front of the query now, and
+  the commands are there to be picked.
 - The delta refusal says what the service said. The Graph error that
   refused the delta query was thrown away and replaced with a summary of
   it, and the toast cut that summary off, so the reason could not be
