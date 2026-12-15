@@ -31,6 +31,7 @@ use crate::tui::fx;
 use crate::tui::messages::{self, View};
 use crate::tui::reactions::{REACTIONS, ReactionPicker};
 use crate::tui::sidebar::{self, truncate};
+use crate::tui::status::StatusPicker;
 use crate::tui::theme;
 
 /// The line under the wordmark on the opening screen.
@@ -190,7 +191,7 @@ fn compose_height(app: &App, width: u16) -> u16 {
         + u16::from(app.quote.is_some())
 }
 
-fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
     let t = app.t();
     let ambient = app.motion.ambient();
@@ -206,21 +207,37 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     ));
     left.extend(gradient_text(" ░▒▓", &theme, 0.5, None, Modifier::empty()));
 
+    // The presence is a button, so it is drawn apart from the rest of
+    // the header and where it landed is kept for the click.
+    let mut presence_spans: Vec<Span> = Vec::new();
     if let Some(name) = &app.me_name {
         let presence = app.my_presence().cloned().unwrap_or_default();
-        left.push(Span::styled("  ╱ ", base.fg(theme.line)));
-        left.push(Span::styled(
+        presence_spans.push(Span::styled("  ╱ ", base.fg(theme.line)));
+        presence_spans.push(Span::styled(
             fx::presence_glyph(&presence),
             base.fg(fx::presence_color(&presence, &theme)),
         ));
-        left.push(Span::styled(format!(" {name}"), base.fg(theme.text).add_modifier(Modifier::BOLD)));
+        presence_spans.push(Span::styled(
+            format!(" {name}"),
+            base.fg(theme.text).add_modifier(Modifier::BOLD),
+        ));
         if !presence.is_empty() {
-            left.push(Span::styled(format!(" · {presence}"), base.fg(theme.faint)));
+            presence_spans.push(Span::styled(format!(" · {presence}"), base.fg(theme.faint)));
         }
         if let Some(status) = &app.my_status {
-            left.push(Span::styled(format!(" · {status}"), base.fg(theme.faint)));
+            presence_spans.push(Span::styled(format!(" · {status}"), base.fg(theme.faint)));
         }
     }
+    let before: usize = left.iter().map(|s| s.content.width()).sum();
+    let shown: usize = presence_spans.iter().map(|s| s.content.width()).sum();
+    app.presence_area = Rect {
+        // The header starts with a space of its own.
+        x: area.x + 1 + u16::try_from(before).unwrap_or(0),
+        y: area.y,
+        width: u16::try_from(shown).unwrap_or(0),
+        height: 1,
+    };
+    left.extend(presence_spans);
 
     let mut right: Vec<Span> = Vec::new();
     let unread = app.unread_chats();
@@ -940,6 +957,7 @@ fn help_groups() -> Vec<ShortcutsGroup> {
                 ("z", "cozy / compact"),
                 ("r", "refresh now"),
                 ("m", "mouse on / off"),
+                ("click", "your own status"),
                 ("q  ^C", "quit"),
             ],
         ),
@@ -1028,6 +1046,7 @@ fn draw_overlay(frame: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
         Overlay::Help => draw_help(frame, app, area),
         Overlay::Confirm(confirm) => draw_confirm(frame, app, confirm, area),
         Overlay::Reactions(picker) => draw_reactions(frame, app, picker, area),
+        Overlay::Status(picker) => draw_status_picker(frame, app, picker, area),
     };
     if app.motion.ambient() {
         paint::flow_border(frame.buffer_mut(), box_area, &theme, app.t(), 1.0);
@@ -1115,6 +1134,78 @@ fn draw_reactions(frame: &mut Frame, app: &App, picker: &ReactionPicker, area: R
         .style(body)
         .padding(Padding::horizontal(1));
     frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    box_area
+}
+
+/// The label in front of the message, and the room the words have.
+const MESSAGE_LABEL: &str = " Message  ";
+
+/// The modal that sets your own presence and status message.
+fn draw_status_picker(frame: &mut Frame, app: &App, picker: &StatusPicker, area: Rect) -> Rect {
+    let theme = app.theme;
+    let body = Style::default().bg(theme.panel);
+    let width: u16 = 58;
+    let inner = usize::from(width.saturating_sub(4)).max(1);
+    let label = MESSAGE_LABEL.chars().count();
+    let text_width = inner.saturating_sub(label).max(1);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "Your status",
+            body.fg(theme.text).add_modifier(Modifier::BOLD),
+        )),
+        Line::default(),
+    ];
+    for state in picker.visible() {
+        let chosen = state.name == picker.state();
+        let style = if chosen {
+            body.fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            body.fg(theme.text)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if chosen { " ▸ " } else { "   " }, body),
+            Span::styled(
+                fx::presence_glyph(state.availability),
+                body.fg(fx::presence_color(state.availability, &theme)),
+            ),
+            Span::styled(format!(" {}", state.label), style),
+        ]));
+    }
+    lines.push(Line::default());
+    // The message is shown on the row the cursor is on, so the end of a
+    // long one is what is on show.
+    let (rows, (cursor_row, cursor_col)) = picker.message_layout(text_width);
+    let shown = rows.get(cursor_row).cloned().unwrap_or_default();
+    let message_row = lines.len();
+    lines.push(Line::from(vec![
+        Span::styled(MESSAGE_LABEL, body.fg(theme.faint)),
+        Span::styled(shown, body.fg(theme.text)),
+    ]));
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        " ↑↓ state · type a message · ⏎ apply · Esc cancel ",
+        body.fg(theme.muted),
+    )));
+    let height = u16::try_from(lines.len() + 2).unwrap_or(12);
+    let box_area = centered(area, width, height);
+    frame.render_widget(Clear, box_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.accent))
+        .style(body)
+        .padding(Padding::horizontal(1));
+    let inner_area = block.inner(box_area);
+    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    // The cursor sits in the message, so it is clear where the words go.
+    let x = inner_area.x + u16::try_from(label).unwrap_or(0) + u16::try_from(cursor_col).unwrap_or(0);
+    let y = inner_area.y + u16::try_from(message_row).unwrap_or(0);
+    frame.set_cursor_position(Position::new(
+        x.min(inner_area.right()),
+        y.min(inner_area.bottom()),
+    ));
     box_area
 }
 
@@ -1257,6 +1348,44 @@ mod tests {
         app.focused = Some("1".into());
         let screen = screen(&mut app, 80, 24);
         assert!(screen.contains('▌'), "{screen}");
+    }
+
+    #[test]
+    fn the_presence_is_where_the_header_puts_it() {
+        let mut a = app();
+        a.motion = Motion::Off;
+        a.presence.insert("Nick Campbell".into(), "Away".into());
+        let text = screen(&mut a, 120, 32);
+        let row = text.lines().next().unwrap_or_default();
+        // The row is counted in cells, not in bytes.
+        let cell = |needle: &str| -> u16 {
+            let at = row.find(needle).unwrap_or(0);
+            u16::try_from(row[..at].chars().count()).unwrap_or(0)
+        };
+        assert!(
+            a.presence_area.contains(Position::new(cell("Nick Campbell"), 0)),
+            "{:?} does not hold the name",
+            a.presence_area
+        );
+        // The state beside it is part of the same thing.
+        assert!(
+            a.presence_area.contains(Position::new(cell("Away"), 0)),
+            "{:?} does not hold the state",
+            a.presence_area
+        );
+    }
+
+    #[test]
+    fn the_status_picker_shows_the_states_and_the_message() {
+        let mut a = app();
+        a.motion = Motion::Off;
+        a.presence.insert("Nick Campbell".into(), "Away".into());
+        a.overlay = Overlay::Status(StatusPicker::new(Some("Away"), Some("heads down")));
+        let text = screen(&mut a, 120, 32);
+        assert!(text.contains("Your status"), "{text}");
+        assert!(text.contains("Away"), "{text}");
+        assert!(text.contains("heads down"), "{text}");
+        assert!(text.contains("apply"), "{text}");
     }
 
     #[test]

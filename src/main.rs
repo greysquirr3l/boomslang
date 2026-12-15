@@ -45,6 +45,7 @@ use boomslang::tui::app::{App, Confirm, Confirmed, Cue, Focus, Overlay};
 use boomslang::tui::mentions::{Candidate, MentionAction, MentionPicker};
 use boomslang::tui::reactions::{ReactionAction, ReactionPicker};
 use boomslang::tui::sidebar::SidebarHit;
+use boomslang::tui::status::{StatusAction, StatusPicker};
 use boomslang::tui::theme;
 use cornichon::domain::text::truncate;
 use cornichon::{ColorDepth, Density, EditorAction, MONO, Motion, ToastKind};
@@ -305,6 +306,16 @@ enum Action {
     ToggleHidden,
     /// Show or set the signed-in person's status.
     Status(String),
+    /// Set your own presence and status message.
+    ///
+    /// Either one is missing when it was not changed, and then it is
+    /// left as it is.
+    SetStatus {
+        /// The presence to set.
+        state: Option<String>,
+        /// The message under the name.
+        message: Option<String>,
+    },
     /// Ask before leaving the selected chat.
     AskLeave,
     /// Leave this chat; already confirmed.
@@ -1480,6 +1491,39 @@ fn handle_reaction_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     }
 }
 
+/// Keys while the status picker is open: choose a state, write a
+/// message, or give up.
+fn handle_status_key(app: &mut App, key: KeyEvent) -> Option<Action> {
+    let action = match &mut app.overlay {
+        Overlay::Status(picker) => picker.update(key),
+        _ => StatusAction::None,
+    };
+    match action {
+        StatusAction::Apply { state, message } => {
+            app.overlay = Overlay::None;
+            Some(Action::SetStatus {
+                state: state.map(str::to_string),
+                message,
+            })
+        }
+        StatusAction::Cancelled => {
+            app.overlay = Overlay::None;
+            None
+        }
+        StatusAction::None => None,
+    }
+}
+
+/// Open the picker that sets your own presence and status message.
+fn open_status(app: &mut App) {
+    let presence = app.my_presence().cloned();
+    let message = app.my_status.clone();
+    open_overlay(
+        app,
+        Overlay::Status(StatusPicker::new(presence.as_deref(), message.as_deref())),
+    );
+}
+
 /// Keys while a modal is open: the confirmation, or a menu.
 fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     if let Overlay::Confirm(confirm) = &app.overlay {
@@ -1507,6 +1551,9 @@ fn handle_modal_key(app: &mut App, key: KeyEvent) -> Option<Action> {
     }
     if matches!(app.overlay, Overlay::Reactions(_)) {
         return handle_reaction_key(app, key);
+    }
+    if matches!(app.overlay, Overlay::Status(_)) {
+        return handle_status_key(app, key);
     }
     let palette = matches!(app.overlay, Overlay::Commands(_));
     let Some(cornichon::domain::MenuAction::Selected(item)) = app.handle_overlay_key(key) else {
@@ -1747,6 +1794,10 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
             app.scroll_down(3);
             None
         }
+        MouseEventKind::Down(MouseButton::Left) if app.presence_area.contains(at) => {
+            open_status(app);
+            None
+        }
         MouseEventKind::Down(MouseButton::Left) if over_chats => {
             app.focus = Focus::Chats;
             match boomslang::tui::sidebar::hit(app, mouse.row) {
@@ -1860,6 +1911,7 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
         }
         Action::Theme(name) => change_theme(app, name),
         Action::Status(text) => set_status(app, ctx, status_command(&text)),
+        Action::SetStatus { state, message } => set_own_status(app, ctx, state, message),
         Action::Motion(level) => change_motion(app, level.as_deref()),
         Action::TogglePin => toggle_pin(app),
         Action::ToggleHidden => toggle_hidden(app, ctx),
@@ -2283,6 +2335,62 @@ fn set_status(app: &mut App, ctx: &Ctx, command: StatusCommand) {
             error,
         }));
     });
+}
+
+/// Set your own presence and status message.
+///
+/// Only what changed is sent: the presence when the cursor moved, and
+/// the message when the words were touched.
+fn set_own_status(app: &mut App, ctx: &Ctx, state: Option<String>, message: Option<String>) {
+    let Some(client) = &ctx.client else {
+        app.toast(ToastKind::Info, "Demo", "status needs a real account");
+        return;
+    };
+    let Some(me) = app.me.clone() else {
+        return;
+    };
+    if state.is_none() && message.is_none() {
+        return;
+    }
+    app.busy = true;
+    app.status = "setting the status".to_string();
+    let tx = ctx.tx.clone();
+    let client = client.clone();
+    tokio::spawn(async move {
+        let result = apply_status(&client, &me, state.as_deref(), message.as_deref()).await;
+        let label = state.clone().unwrap_or_default();
+        // The presence is asked for again, so the bar at the top of the
+        // window shows the new state straight away.
+        let (presence, error) = match result {
+            Ok(()) => match client.presences(std::slice::from_ref(&me)).await {
+                Ok(found) => (found.into_iter().next(), None),
+                Err(err) => (None, Some(needs_scope(&err, "Presence.ReadWrite", false))),
+            },
+            Err(err) => (None, Some(needs_scope(&err, "Presence.ReadWrite", false))),
+        };
+        drop(tx.send(AppEvent::Status {
+            label,
+            message,
+            presence,
+            error,
+        }));
+    });
+}
+
+/// Put the presence and the message to Graph.
+async fn apply_status(
+    client: &TeamsClient,
+    me: &str,
+    state: Option<&str>,
+    message: Option<&str>,
+) -> boomslang::error::Result<()> {
+    if let Some(state) = state {
+        client.set_presence(me, state, None).await?;
+    }
+    if let Some(message) = message {
+        client.set_status_message(me, message).await?;
+    }
+    Ok(())
 }
 
 /// The named theme, or the next one.
@@ -3580,6 +3688,7 @@ fn spawn_call(
 mod tests {
     use super::*;
     use boomslang::api::chats::{ChatMember, Viewpoint};
+    use ratatui::layout::Rect;
 
     #[test]
     fn slash_commands_map_to_actions() {
@@ -3603,6 +3712,57 @@ mod tests {
     fn the_status_command_carries_what_it_was_asked_for() {
         assert!(matches!(command_action("/status"), Action::Status(t) if t.is_empty()));
         assert!(matches!(command_action("/status busy"), Action::Status(t) if t == "busy"));
+    }
+
+    #[test]
+    fn a_click_on_the_presence_opens_the_status_picker() {
+        let mut app = App::new(MessageCache::new());
+        app.presence_area = Rect::new(4, 0, 20, 1);
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        let _ = handle_mouse(&mut app, click);
+        assert!(matches!(app.overlay, Overlay::Status(_)));
+    }
+
+    #[test]
+    fn a_click_away_from_the_presence_opens_nothing() {
+        let mut app = App::new(MessageCache::new());
+        app.presence_area = Rect::new(4, 0, 20, 1);
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 40,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        };
+        let _ = handle_mouse(&mut app, click);
+        assert!(matches!(app.overlay, Overlay::None));
+    }
+
+    #[test]
+    fn the_status_picker_sends_only_what_changed() {
+        let mut app = App::new(MessageCache::new());
+        app.overlay = Overlay::Status(StatusPicker::new(Some("Away"), None));
+        // The cursor is moved, so the presence goes and the message does
+        // not.
+        let _ = handle_status_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        );
+        let action = handle_status_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            action,
+            Some(Action::SetStatus {
+                state: Some(state),
+                message: None
+            }) if state == "offline"
+        ));
     }
 
     #[test]

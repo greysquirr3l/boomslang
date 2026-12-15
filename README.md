@@ -115,9 +115,20 @@ and call signalling — in the terminal.
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
   focus panes. Clicking a section heading folds that section away, and
   clicking it again opens it — the arrow beside the name says which way
-  it is. Clicking a link opens it. Narrow terminals show one pane at a
-  time. `m` hands the mouse back to the terminal, so that text can be
-  selected and copied; `m` again takes it back.
+  it is. Clicking a link opens it. Clicking the presence at the top of
+  the window opens the picker that sets your own status. Narrow
+  terminals show one pane at a time. `m` hands the mouse back to the
+  terminal, so that text can be selected and copied; `m` again takes it
+  back.
+- **Your own status.** Click the presence at the top of the window — the
+  dot beside your name — and a picker opens. `↑` `↓` choose the state
+  (available, busy, in a call, in a meeting, presenting, do not disturb,
+  be right back, away, offline, out of office) and the line under your
+  name is written in the box below it. `⏎` puts both to Teams, and only
+  what you changed is sent: a picker that is opened and closed again
+  changes nothing. The command line says the same thing —
+  `boomslang presence --set busy`, `boomslang presence --status "heads
+  down"` — and so does `/status` in the command palette.
 
 The screenshots are rendered by `cargo run --example screenshots`, from the
 same demo workspace, so they always match the code.

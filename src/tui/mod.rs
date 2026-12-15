@@ -15,5 +15,6 @@ pub mod messages;
 pub mod mentions;
 pub mod reactions;
 pub mod sidebar;
+pub mod status;
 pub mod theme;
 pub mod ui;
