@@ -11,8 +11,10 @@ versions follow [semantic versioning](https://semver.org/).
 - Your own status can be set from the window. Click the presence at the
   top of the window — the dot beside your name — and a picker opens:
   the states are a list, the line under your name is a box you can type
-  in, and `⏎` puts both to Teams. Only what was changed is sent, so
-  opening the picker and closing it again changes nothing.
+  in, and `⏎` puts both to Teams. The states are chosen with the arrows
+  or with a click, and a click on one sets the status there and then.
+  Only what was changed is sent, so opening the picker and closing it
+  again changes nothing.
 
 - Your own presence and status message can be set. `boomslang presence
   --set busy` sets the availability — available, busy, away,

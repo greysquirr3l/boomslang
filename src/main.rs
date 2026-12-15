@@ -1777,8 +1777,11 @@ fn handle_compose_key(app: &mut App, key: KeyEvent) -> Option<Action> {
 /// The wheel scrolls whichever pane it is over; a click focuses a pane
 /// or picks a chat.
 fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
-    if app.splash.is_some() || app.overlay_is_open() {
+    if app.splash.is_some() {
         return None;
+    }
+    if app.overlay_is_open() {
+        return handle_overlay_mouse(app, mouse);
     }
     let at = Position::new(mouse.column, mouse.row);
     let over_chats = app.chats_area.contains(at);
@@ -1825,6 +1828,33 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
             None
         }
         _ => None,
+    }
+}
+
+/// A click inside the status picker: a state under the cursor is
+/// chosen, and the status is set.
+fn handle_overlay_mouse(app: &mut App, mouse: MouseEvent) -> Option<Action> {
+    if !matches!(app.overlay, Overlay::Status(_)) {
+        return None;
+    }
+    if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return None;
+    }
+    let at = Position::new(mouse.column, mouse.row);
+    let (_, name) = app.status_rows.iter().find(|(row, _)| row.contains(at))?;
+    let action = match &mut app.overlay {
+        Overlay::Status(picker) => picker.choose(name),
+        _ => StatusAction::None,
+    };
+    match action {
+        StatusAction::Apply { state, message } => {
+            app.overlay = Overlay::None;
+            Some(Action::SetStatus {
+                state: state.map(str::to_string),
+                message,
+            })
+        }
+        StatusAction::Cancelled | StatusAction::None => None,
     }
 }
 
@@ -3763,6 +3793,44 @@ mod tests {
                 message: None
             }) if state == "offline"
         ));
+    }
+
+    #[test]
+    fn a_click_on_a_state_chooses_it() {
+        let mut app = App::new(MessageCache::new());
+        app.overlay = Overlay::Status(StatusPicker::new(Some("Away"), None));
+        app.status_rows = vec![(Rect::new(0, 5, 58, 1), "available")];
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        let action = handle_mouse(&mut app, click);
+        assert!(matches!(
+            action,
+            Some(Action::SetStatus {
+                state: Some(state),
+                message: None
+            }) if state == "available"
+        ));
+        assert!(matches!(app.overlay, Overlay::None));
+    }
+
+    #[test]
+    fn a_click_away_from_the_states_does_nothing() {
+        let mut app = App::new(MessageCache::new());
+        app.overlay = Overlay::Status(StatusPicker::new(Some("Away"), None));
+        app.status_rows = vec![(Rect::new(0, 5, 58, 1), "available")];
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 10,
+            row: 9,
+            modifiers: KeyModifiers::NONE,
+        };
+        let action = handle_mouse(&mut app, click);
+        assert!(action.is_none());
+        assert!(matches!(app.overlay, Overlay::Status(_)));
     }
 
     #[test]

@@ -151,6 +151,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
 
     let overlay_area = draw_overlay(frame, app, area);
+    // The states of the status picker are where a click can choose one.
+    app.status_rows = match (&app.overlay, overlay_area) {
+        (Overlay::Status(picker), Some(area)) => status_rows(picker, area),
+        _ => Vec::new(),
+    };
     // The mention picker is a popup above the compose box rather than a
     // modal over everything, so it is drawn after the overlay.
     draw_mentions(frame, app, compose);
@@ -1140,6 +1145,23 @@ fn draw_reactions(frame: &mut Frame, app: &App, picker: &ReactionPicker, area: R
 /// The label in front of the message, and the room the words have.
 const MESSAGE_LABEL: &str = " Message  ";
 
+/// The rows the states of the status picker were drawn on, and what
+/// each of them is.
+///
+/// The list starts under the title and the blank line below it.
+fn status_rows(picker: &StatusPicker, box_area: Rect) -> Vec<(Rect, &'static str)> {
+    let first = box_area.y + 3;
+    picker
+        .visible()
+        .iter()
+        .enumerate()
+        .map(|(index, state)| {
+            let y = first + u16::try_from(index).unwrap_or(0);
+            (Rect::new(box_area.x, y, box_area.width, 1), state.name)
+        })
+        .collect()
+}
+
 /// The modal that sets your own presence and status message.
 fn draw_status_picker(frame: &mut Frame, app: &App, picker: &StatusPicker, area: Rect) -> Rect {
     let theme = app.theme;
@@ -1185,7 +1207,7 @@ fn draw_status_picker(frame: &mut Frame, app: &App, picker: &StatusPicker, area:
     ]));
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
-        " ↑↓ state · type a message · ⏎ apply · Esc cancel ",
+        " ↑↓ or click a state · type a message · ⏎ apply · Esc ",
         body.fg(theme.muted),
     )));
     let height = u16::try_from(lines.len() + 2).unwrap_or(12);
@@ -1386,6 +1408,26 @@ mod tests {
         assert!(text.contains("Away"), "{text}");
         assert!(text.contains("heads down"), "{text}");
         assert!(text.contains("apply"), "{text}");
+    }
+
+    #[test]
+    fn the_states_of_the_picker_are_where_they_were_drawn() {
+        let mut a = app();
+        a.motion = Motion::Off;
+        a.overlay = Overlay::Status(StatusPicker::new(None, None));
+        let text = screen(&mut a, 120, 32);
+        let row = text
+            .lines()
+            .position(|line| line.contains("Available"))
+            .unwrap_or(0);
+        let at = u16::try_from(row).unwrap_or(0);
+        assert!(
+            a.status_rows
+                .iter()
+                .any(|(rect, name)| *name == "available" && rect.y == at),
+            "{:?} does not hold the row of Available at {at}",
+            a.status_rows
+        );
     }
 
     #[test]
