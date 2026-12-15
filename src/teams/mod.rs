@@ -41,6 +41,20 @@ fn beta_base(base: &str) -> String {
 /// The scope an app-only token asks for.
 const APP_SCOPE: &str = "https://graph.microsoft.com/.default";
 
+/// How long the application's presence session lasts.
+///
+/// Graph takes at most four hours. The app puts the session again
+/// while it runs, so it lasts as long as the app is open.
+const SESSION_DURATION: &str = "PT4H";
+
+/// The state an application session holds when the state the person
+/// chose is one only the preferred presence takes.
+///
+/// The session is there so the preferred presence has one to take
+/// effect against; the preferred presence outranks it, so what Teams
+/// shows is still what the person chose.
+const AVAILABLE_SESSION: (&str, &str) = ("Available", "Available");
+
 /// The client the whole application talks through.
 ///
 /// The client holds two Graph clients, and the difference matters: the
@@ -516,6 +530,12 @@ impl TeamsClient {
     /// and Graph wants the availability and the activity that go with
     /// it. The duration is an ISO 8601 one, such as "PT8H".
     ///
+    /// Both of Graph's ways of being told are used: the preferred
+    /// presence, which is the person's own choice and lasts, and the
+    /// application's presence session, which is what is true while the
+    /// app is running. A state Graph takes only one way is put that
+    /// way.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Config`] when the state is not one Graph
@@ -527,15 +547,67 @@ impl TeamsClient {
         state: &str,
         duration: Option<&str>,
     ) -> Result<()> {
-        let Some((availability, activity)) = presence::state(state) else {
+        let Some(state) = presence::state(state) else {
             return Err(Error::Config(format!(
                 "no presence state called “{state}” — try one of: {}",
                 presence::state_names().join(", ")
             )));
         };
+        let preferred = state.preferred;
+        if preferred.is_none() && state.session.is_none() {
+            return Err(Error::Config(format!(
+                "Teams does not let an application set “{}”",
+                state.label
+            )));
+        }
+        // A session is always held, even for a state only the
+        // preferred presence takes: Graph says the preferred presence
+        // takes effect only while a session exists, and the session
+        // outranks nothing — the preferred presence does.
+        let session = state.session.or(Some(AVAILABLE_SESSION));
+        if let Some((availability, activity)) = preferred {
+            Presence::new(&self.graph)
+                .set_preferred(user_id, availability, activity, duration)
+                .await?;
+        }
+        if let Some((availability, activity)) = session {
+            Presence::new(&self.graph)
+                .set_session(
+                    user_id,
+                    self.session_id(),
+                    availability,
+                    activity,
+                    Some(SESSION_DURATION),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Put the application's presence session again.
+    ///
+    /// A session lasts four hours at the most, so it is put again
+    /// while the app runs; the preferred presence lasts days and is
+    /// left alone.
+    pub async fn keep_presence(&self, user_id: &str, state: &str) -> Result<()> {
+        let Some(state) = presence::state(state) else {
+            return Ok(());
+        };
+        let (availability, activity) = state.session.unwrap_or(AVAILABLE_SESSION);
         Presence::new(&self.graph)
-            .set_preferred(user_id, availability, activity, duration)
+            .set_session(
+                user_id,
+                self.session_id(),
+                availability,
+                activity,
+                Some(SESSION_DURATION),
+            )
             .await
+    }
+
+    /// The id of this application, which owns its presence session.
+    fn session_id(&self) -> &str {
+        self.config.auth.client_id.trim()
     }
 
     /// Set the signed-in person's status message: the line under the

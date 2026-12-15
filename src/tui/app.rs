@@ -175,6 +175,12 @@ pub struct App {
     /// The signed-in person's own status message, the line under the
     /// name.
     pub my_status: Option<String>,
+    /// The state the person last chose for themselves, so the
+    /// application's presence session can be put again while the app
+    /// runs.
+    pub my_presence_state: Option<String>,
+    /// When the presence session was last put.
+    pub presence_asserted: Option<Instant>,
     pub overlay: Overlay,
     pub busy: bool,
     pub should_quit: bool,
@@ -320,6 +326,8 @@ impl App {
             error: None,
             presence: HashMap::new(),
             my_status: None,
+            my_presence_state: None,
+            presence_asserted: None,
             overlay: Overlay::None,
             busy: false,
             should_quit: false,
