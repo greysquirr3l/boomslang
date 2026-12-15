@@ -258,6 +258,10 @@ pub struct App {
     /// Clicking it opens the picker that sets the presence and the
     /// status message.
     pub presence_area: Rect,
+    /// Where each state of the status picker was drawn, and what it is.
+    ///
+    /// A click on one of them chooses that state.
+    pub status_rows: Vec<(Rect, &'static str)>,
     /// Whether the terminal window has focus.
     pub term_focused: bool,
     /// Whether the app holds the mouse. When it does not, the terminal
@@ -377,6 +381,7 @@ impl App {
             messages_area: Rect::default(),
             compose_area: Rect::default(),
             presence_area: Rect::default(),
+            status_rows: Vec::new(),
             term_focused: true,
             mouse: true,
             delta_works: true,

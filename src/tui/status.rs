@@ -91,6 +91,17 @@ impl StatusPicker {
         self.editor.layout(width)
     }
 
+    /// Choose a state by name, as a click on its row does, and say
+    /// what should be set.
+    pub fn choose(&mut self, name: &str) -> StatusAction {
+        if let Some(index) = STATES.iter().position(|state| state.name == name) {
+            self.selected = index;
+            self.moved = true;
+            self.reveal();
+        }
+        self.apply()
+    }
+
     /// Apply a key.
     pub fn update(&mut self, key: KeyEvent) -> StatusAction {
         match key.code {
@@ -280,6 +291,34 @@ mod tests {
                 message: Some(String::new()),
             }
         );
+    }
+
+    #[test]
+    fn a_state_can_be_chosen_by_name() {
+        let mut picker = StatusPicker::new(Some("Away"), None);
+        let action = picker.choose("available");
+        assert_eq!(
+            action,
+            StatusAction::Apply {
+                state: Some("available"),
+                message: None,
+            }
+        );
+        assert_eq!(picker.state(), "available");
+    }
+
+    #[test]
+    fn a_state_that_is_not_on_show_is_still_chosen() {
+        let mut picker = StatusPicker::new(Some("Away"), None);
+        let action = picker.choose("available");
+        assert!(matches!(
+            action,
+            StatusAction::Apply {
+                state: Some("available"),
+                message: None,
+            }
+        ));
+        assert_eq!(picker.state(), "available");
     }
 
     #[test]
