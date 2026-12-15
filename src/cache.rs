@@ -98,6 +98,9 @@ pub struct MessageCache {
     /// Where the delta query got to, so the next round carries on.
     #[serde(default)]
     delta_cursor: Option<String>,
+    /// The theme the person chose, so the next run starts in it.
+    #[serde(default)]
+    theme: Option<String>,
     /// Whether anything changed since the last save.
     #[serde(skip)]
     dirty: bool,
@@ -112,6 +115,7 @@ impl Default for MessageCache {
             histories: HashMap::new(),
             seen: HashMap::new(),
             delta_cursor: None,
+            theme: None,
             dirty: false,
         }
     }
@@ -253,6 +257,20 @@ impl MessageCache {
     pub fn set_delta_cursor(&mut self, cursor: Option<String>) {
         if self.delta_cursor != cursor {
             self.delta_cursor = cursor;
+            self.dirty = true;
+        }
+    }
+
+    /// The theme the person chose last time, if they chose one.
+    pub fn theme(&self) -> Option<&str> {
+        self.theme.as_deref()
+    }
+
+    /// Remember the theme the person chose, so the next run starts in
+    /// it.
+    pub fn set_theme(&mut self, name: &str) {
+        if self.theme.as_deref() != Some(name) {
+            self.theme = Some(name.to_string());
             self.dirty = true;
         }
     }
@@ -420,6 +438,7 @@ impl MessageCache {
             histories: HashMap<&'a String, History>,
             seen: &'a HashMap<String, Timestamp>,
             delta_cursor: &'a Option<String>,
+            theme: &'a Option<String>,
         }
 
         let histories: HashMap<&String, History> = self
@@ -446,6 +465,7 @@ impl MessageCache {
             histories,
             seen: &self.seen,
             delta_cursor: &self.delta_cursor,
+            theme: &self.theme,
         })?)
     }
 }
@@ -662,6 +682,24 @@ mod tests {
         assert_eq!(ids(&cache, "c"), ["a"]);
         cache.set_user("someone-else");
         assert_eq!(ids(&cache, "c"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_theme_survives_the_round_trip_to_disk(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut cache = MessageCache::new();
+        cache.set_theme("synthwave");
+
+        let dir = std::env::temp_dir().join(format!("boomslang-theme-{}", std::process::id()));
+        let path = dir.join("messages.json");
+        save(&path, &cache.to_json()?)?;
+
+        let loaded = MessageCache::load(&path);
+        assert_eq!(loaded.theme(), Some("synthwave"));
+
+        remove(&path)?;
+        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]

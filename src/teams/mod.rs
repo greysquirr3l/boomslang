@@ -12,7 +12,7 @@ use crate::api::chats::{
 use crate::api::files::Files;
 use crate::api::graph::GraphClient;
 use crate::api::photos::Photos;
-use crate::api::presence::{Presence, UserPresence};
+use crate::api::presence::{self, Presence, UserPresence};
 use crate::api::search::{MessageHit, Person, Search};
 use crate::auth::app_token::AppTokenSource;
 use crate::auth::authorization_code::BrowserSignIn;
@@ -518,6 +518,47 @@ impl TeamsClient {
     pub async fn set_chat_hidden(&self, chat_id: &str, user: &UserIdentity, hidden: bool) -> Result<()> {
         Chats::new(&self.graph, self.config.ui.page_size)
             .set_hidden(chat_id, user, hidden)
+            .await
+    }
+
+    /// Set the signed-in person's own availability.
+    ///
+    /// The state is what a person would say — "busy", "donotdisturb" —
+    /// and Graph wants the availability and the activity that go with
+    /// it. The duration is an ISO 8601 one, such as "PT8H".
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Config`] when the state is not one Graph
+    /// knows, and [`Error::Auth`] when the token may not write the
+    /// person's presence.
+    pub async fn set_presence(
+        &self,
+        user_id: &str,
+        state: &str,
+        duration: Option<&str>,
+    ) -> Result<()> {
+        let Some((availability, activity)) = presence::state(state) else {
+            return Err(Error::Config(format!(
+                "no presence state called “{state}” — try one of: {}",
+                presence::state_names().join(", ")
+            )));
+        };
+        Presence::new(&self.graph)
+            .set_preferred(user_id, availability, activity, duration)
+            .await
+    }
+
+    /// Set the signed-in person's status message: the line under the
+    /// name, the "heads down until Friday" of Teams.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Auth`] when the token may not write presence,
+    /// and [`Error::Api`] when Graph refuses the message.
+    pub async fn set_status_message(&self, user_id: &str, text: &str) -> Result<()> {
+        Presence::new(&self.graph)
+            .set_status_message(user_id, text)
             .await
     }
 

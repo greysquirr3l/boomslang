@@ -30,7 +30,7 @@ use boomslang::api::channels::ChannelRef;
 use boomslang::api::chats::{
     Chat, ChatMessage, DeltaRound, MessagePage, OutgoingMessage, Profile, UserIdentity, Viewpoint,
 };
-use boomslang::api::presence::UserPresence;
+use boomslang::api::presence::{self, UserPresence};
 use boomslang::auth::authorization_code::open_in_browser;
 use boomslang::auth::source::AccessToken;
 use boomslang::auth::SessionStore;
@@ -88,8 +88,23 @@ enum Command {
     Messages { chat_id: String },
     /// Send a message to a chat.
     Send { chat_id: String, text: String },
-    /// Show presence for one or more user ids.
-    Presence { user_ids: Vec<String> },
+    /// Show presence, or set your own.
+    Presence {
+        /// The user ids to ask about; your own when none are named.
+        user_ids: Vec<String>,
+        /// Set your own availability: available, busy, away, donotdisturb, ...
+        #[arg(long, value_name = "STATE")]
+        set: Option<String>,
+        /// Set your own status message, the line under your name.
+        #[arg(long, value_name = "TEXT")]
+        status: Option<String>,
+        /// Take your own status message back.
+        #[arg(long)]
+        clear_status: bool,
+        /// How long it lasts: 30m, 8h, 1d.
+        #[arg(long = "for", value_name = "SPAN")]
+        for_: Option<String>,
+    },
     /// Find the people who match a search.
     People {
         /// What to look for.
@@ -203,6 +218,17 @@ enum AppEvent {
     /// An outbox entry did not make it.
     SendFailed(u64, String),
     Presence(Vec<UserPresence>),
+    /// The signed-in person's status was set, or could not be.
+    Status {
+        /// What was being set, for the toast.
+        label: String,
+        /// The status message, when one was set.
+        message: Option<String>,
+        /// The presence Graph reports, when it was asked for.
+        presence: Option<UserPresence>,
+        /// What went wrong, when something did.
+        error: Option<String>,
+    },
     Call(Call),
     /// Every channel of the signed-in person's teams, as list entries.
     Channels(Vec<Chat>),
@@ -277,6 +303,8 @@ enum Action {
     TogglePin,
     /// Hide the selected chat from the list, or show it again.
     ToggleHidden,
+    /// Show or set the signed-in person's status.
+    Status(String),
     /// Ask before leaving the selected chat.
     AskLeave,
     /// Leave this chat; already confirmed.
@@ -321,7 +349,23 @@ async fn main() -> Result<()> {
         Command::Chats => command_chats(config).await,
         Command::Messages { chat_id } => command_messages(config, &chat_id).await,
         Command::Send { chat_id, text } => command_send(config, &chat_id, &text).await,
-        Command::Presence { user_ids } => command_presence(config, &user_ids).await,
+        Command::Presence {
+            user_ids,
+            set,
+            status,
+            clear_status,
+            for_,
+        } => {
+            command_presence(
+                config,
+                &user_ids,
+                set.as_deref(),
+                status.as_deref(),
+                clear_status,
+                for_.as_deref(),
+            )
+            .await
+        }
         Command::People { query } => command_people(config, &query).await,
         Command::Search { query } => command_search(config, &query).await,
         Command::Files {
@@ -460,9 +504,59 @@ async fn command_send(config: Config, chat_id: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-async fn command_presence(config: Config, user_ids: &[String]) -> Result<()> {
+/// Show presence, or set your own.
+///
+/// The user ids are whose presence to show; without any, it is the
+/// signed-in person's own.
+async fn command_presence(
+    config: Config,
+    user_ids: &[String],
+    set: Option<&str>,
+    status: Option<&str>,
+    clear_status: bool,
+    duration: Option<&str>,
+) -> Result<()> {
     let client = signed_in_client(config).await?;
-    for presence in client.presences(user_ids).await? {
+    let changing = set.is_some() || status.is_some() || clear_status;
+    let me = if changing || user_ids.is_empty() {
+        Some(client.me().await?)
+    } else {
+        None
+    };
+    let me_id = me.as_ref().map_or_default(|p| p.id.as_str());
+    if let Some(state) = set {
+        let duration = duration
+            .map(|text| {
+                presence::duration(text).ok_or_else(|| {
+                    boomslang::error::Error::Config(format!(
+                        "“{text}” is not a length of time — try 30m, 8h or 1d"
+                    ))
+                })
+            })
+            .transpose()?;
+        if let Err(err) = client.set_presence(me_id, state, duration.as_deref()).await {
+            anyhow::bail!("{}", needs_scope(&err, "Presence.ReadWrite", false));
+        }
+        println!("presence set to {state}");
+    }
+    if let Some(text) = status {
+        if let Err(err) = client.set_status_message(me_id, text).await {
+            anyhow::bail!("{}", needs_scope(&err, "Presence.ReadWrite", false));
+        }
+        println!("status message set to “{text}”");
+    }
+    if clear_status {
+        if let Err(err) = client.set_status_message(me_id, "").await {
+            anyhow::bail!("{}", needs_scope(&err, "Presence.ReadWrite", false));
+        }
+        println!("status message cleared");
+    }
+    let ids: Vec<String> = if user_ids.is_empty() {
+        me.map_or_default(|p| vec![p.id])
+    } else {
+        user_ids.to_vec()
+    };
+    for presence in client.presences(&ids).await? {
         println!(
             "{}\t{}",
             presence.id.as_deref().unwrap_or_default(),
@@ -840,18 +934,26 @@ fn configure(app: &mut App, config: &Config) {
     });
     app.picture_mode = mode;
     // https://no-color.org: an explicit request for no colour wins.
-    app.theme = if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-        MONO
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        app.theme = MONO;
     } else {
-        theme::named(&ui.theme).unwrap_or_else(|| {
+        app.theme = theme::named(&ui.theme).unwrap_or_else(|| {
             app.toast(
                 ToastKind::Error,
                 format!("Unknown theme “{}”", ui.theme),
                 "using boomslang — see ? for the list",
             );
             theme::BOOMSLANG
-        })
-    };
+        });
+        // A theme chosen in the app last time is kept in the cache,
+        // and wins over the config file.
+        let chosen = app.cache.theme().map(ToString::to_string);
+        if let Some(name) = chosen
+            && let Some(chosen) = theme::named(&name)
+        {
+            app.theme = chosen;
+        }
+    }
 }
 
 // The interface state holds tachyonfx effects, which share `Rc` state, so
@@ -1707,6 +1809,7 @@ fn command_action(name: &str) -> Action {
         other if other.starts_with("/motion") => {
             Some(arg("/motion")).filter(|s| !s.is_empty()).map_or(Action::Motion(None), |m| Action::Motion(Some(m)))
         }
+        other if other.starts_with("/status") => Action::Status(arg("/status")),
         other if other.starts_with("/call ") => Action::Call(arg("/call ")),
         other if other.starts_with("/open ") => Action::OpenChat(arg("/open ")),
         "/new" => Action::NewChat,
@@ -1756,6 +1859,7 @@ fn dispatch(action: Action, ctx: &Ctx, app: &mut App) -> Result<()> {
             }
         }
         Action::Theme(name) => change_theme(app, name),
+        Action::Status(text) => set_status(app, ctx, status_command(&text)),
         Action::Motion(level) => change_motion(app, level.as_deref()),
         Action::TogglePin => toggle_pin(app),
         Action::ToggleHidden => toggle_hidden(app, ctx),
@@ -2051,6 +2155,134 @@ fn logout(app: &mut App, ctx: &Ctx) -> Result<()> {
     );
     app.status = "signed out".to_string();
     Ok(())
+}
+
+/// The presence of some people came back.
+fn presence_arrived(app: &mut App, presences: Vec<UserPresence>) {
+    for presence in presences {
+        let label = presence.label();
+        if let Some(id) = presence.id {
+            app.presence.insert(id, label);
+        }
+    }
+}
+
+/// The signed-in person's status was set, or could not be.
+fn status_arrived(
+    app: &mut App,
+    label: String,
+    message: Option<String>,
+    presence: Option<UserPresence>,
+    error: Option<String>,
+) {
+    app.busy = false;
+    if let Some(err) = error {
+        app.fail(err);
+        return;
+    }
+    if let Some(message) = message {
+        app.my_status = (!message.is_empty()).then_some(message);
+    }
+    if let Some(presence) = presence {
+        if let Some(id) = app.me.clone() {
+            app.presence.insert(id, presence.label());
+        }
+        app.toast(ToastKind::Success, "Status", presence.label());
+    } else {
+        app.toast(ToastKind::Success, "Status", label);
+    }
+}
+
+/// What a `/status` command asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StatusCommand {
+    /// Show the signed-in person's own status.
+    Show,
+    /// Set the availability.
+    Set(String),
+    /// Set the status message.
+    Message(String),
+    /// Take the status message back.
+    Clear,
+}
+
+/// What a `/status` command asks for.
+///
+/// `/status` shows the status, `/status busy` sets the availability,
+/// `/status message heads down` sets the message, and `/status clear`
+/// takes the message back.
+fn status_command(text: &str) -> StatusCommand {
+    let text = text.trim();
+    if text.is_empty() {
+        return StatusCommand::Show;
+    }
+    let (head, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    match head.to_ascii_lowercase().as_str() {
+        "message" | "msg" => StatusCommand::Message(rest.trim().to_string()),
+        "clear" => StatusCommand::Clear,
+        _ => StatusCommand::Set(text.to_string()),
+    }
+}
+
+/// Show the signed-in person's status, or set it.
+fn set_status(app: &mut App, ctx: &Ctx, command: StatusCommand) {
+    let Some(client) = &ctx.client else {
+        app.toast(ToastKind::Info, "Demo", "status needs a real account");
+        return;
+    };
+    let Some(me) = app.me.clone() else {
+        return;
+    };
+    app.busy = true;
+    app.status = "setting the status".to_string();
+    let tx = ctx.tx.clone();
+    let client = client.clone();
+    tokio::spawn(async move {
+        let (label, message, result) = match command {
+            StatusCommand::Show => {
+                let result = client
+                    .presences(std::slice::from_ref(&me))
+                    .await
+                    .map(|found| found.into_iter().next());
+                ("your status".to_string(), None, result)
+            }
+            StatusCommand::Set(state) => {
+                // The presence is asked for again afterwards, so the
+                // bar at the top of the window shows the new state
+                // straight away rather than at the next poll.
+                let result = match client.set_presence(&me, &state, None).await {
+                    Ok(()) => client
+                        .presences(std::slice::from_ref(&me))
+                        .await
+                        .map(|found| found.into_iter().next()),
+                    Err(err) => Err(err),
+                };
+                (state, None, result)
+            }
+            StatusCommand::Message(text) => {
+                let result = client.set_status_message(&me, &text).await.map(|()| None);
+                (text.clone(), Some(text), result)
+            }
+            StatusCommand::Clear => {
+                let result = client.set_status_message(&me, "").await.map(|()| None);
+                (
+                    "the status message is gone".to_string(),
+                    Some(String::new()),
+                    result,
+                )
+            }
+        };
+        let (presence, error) = match result {
+            Ok(presence) => (presence, None),
+            Err(err) => (None, Some(needs_scope(&err, "Presence.ReadWrite", false))),
+        };
+        drop(tx.send(AppEvent::Status {
+            label,
+            message,
+            presence,
+            error,
+        }));
+    });
 }
 
 /// The named theme, or the next one.
@@ -2691,14 +2923,13 @@ fn apply_event(app: &mut App, event: AppEvent) {
             }
             app.fail(format!("not sent: {message}"));
         }
-        AppEvent::Presence(presences) => {
-            for presence in presences {
-                let label = presence.label();
-                if let Some(id) = presence.id {
-                    app.presence.insert(id, label);
-                }
-            }
-        }
+        AppEvent::Status {
+            label,
+            message,
+            presence,
+            error,
+        } => status_arrived(app, label, message, presence, error),
+        AppEvent::Presence(presences) => presence_arrived(app, presences),
         AppEvent::Call(call) => {
             app.busy = false;
             app.status = format!("call {} is {}", call.id, call.state());
@@ -3355,6 +3586,50 @@ mod tests {
         assert!(matches!(command_action("/quit"), Action::Quit));
         assert!(matches!(command_action("/refresh"), Action::Refresh));
         assert!(matches!(command_action("/logout"), Action::Logout));
+    }
+
+    #[test]
+    fn a_status_command_says_which_thing_it_wants() {
+        assert_eq!(status_command(""), StatusCommand::Show);
+        assert_eq!(status_command("busy"), StatusCommand::Set("busy".into()));
+        assert_eq!(
+            status_command("message heads down"),
+            StatusCommand::Message("heads down".into())
+        );
+        assert_eq!(status_command("clear"), StatusCommand::Clear);
+    }
+
+    #[test]
+    fn the_status_command_carries_what_it_was_asked_for() {
+        assert!(matches!(command_action("/status"), Action::Status(t) if t.is_empty()));
+        assert!(matches!(command_action("/status busy"), Action::Status(t) if t == "busy"));
+    }
+
+    #[test]
+    fn a_theme_chosen_last_time_wins_over_the_config() {
+        let mut app = App::new(MessageCache::new());
+        app.cache.set_theme("synthwave");
+        let mut config = Config::default();
+        config.ui.theme = "ember".to_string();
+        configure(&mut app, &config);
+        assert_eq!(app.theme.name, "synthwave");
+    }
+
+    #[test]
+    fn the_config_theme_is_used_when_none_was_chosen() {
+        let mut app = App::new(MessageCache::new());
+        let mut config = Config::default();
+        config.ui.theme = "ember".to_string();
+        configure(&mut app, &config);
+        assert_eq!(app.theme.name, "ember");
+    }
+
+    #[test]
+    fn choosing_a_theme_keeps_it_for_next_time() {
+        let mut app = App::new(MessageCache::new());
+        let synthwave = theme::named("synthwave").unwrap_or(theme::BOOMSLANG);
+        app.set_theme(synthwave);
+        assert_eq!(app.cache.theme(), Some("synthwave"));
     }
 
     #[test]

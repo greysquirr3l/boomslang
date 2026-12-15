@@ -217,6 +217,9 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         if !presence.is_empty() {
             left.push(Span::styled(format!(" · {presence}"), base.fg(theme.faint)));
         }
+        if let Some(status) = &app.my_status {
+            left.push(Span::styled(format!(" · {status}"), base.fg(theme.faint)));
+        }
     }
 
     let mut right: Vec<Span> = Vec::new();
@@ -1232,6 +1235,20 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn the_command_palette_lists_its_commands() {
+        let mut a = app();
+        a.motion = Motion::Off;
+        let palette = crate::cornichon_menu::command_menu(&theme::BOOMSLANG);
+        let Some(palette) = palette.ok() else {
+            return;
+        };
+        a.overlay = Overlay::Commands(palette);
+        let text = screen(&mut a, 120, 40);
+        assert!(text.contains("/status"), "{text}");
+        assert!(text.contains("your own presence"), "{text}");
     }
 
     #[test]

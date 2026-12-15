@@ -29,6 +29,9 @@ pub fn command_menu(theme: &Palette) -> Result<SlashMenu> {
         ("/motion off", "No animation at all"),
         ("/open <chat-id>", "Open a chat by id"),
         ("/call <user-id>", "Place a call to a user"),
+        ("/status", "Show your own presence and status message"),
+        ("/status busy", "Set your own availability"),
+        ("/status message heads down", "Set your own status message"),
         ("/help", "Every key, on one sheet"),
         ("/logout", "Forget the cached token and messages"),
         ("/quit", "Leave boomslang"),
@@ -49,7 +52,10 @@ pub fn command_menu(theme: &Palette) -> Result<SlashMenu> {
 
     SlashMenu::builder()
         .items(items)
-        .query("/")
+        // The "/" is what the user pressed to open the palette, and
+        // the renderer draws it in front of the query. Seeding the
+        // query with it would leave the filter looking for a name
+        // that starts with a slash, and nothing would match.
         .theme(theme.menu_theme())
         .build()
 }
@@ -70,12 +76,41 @@ pub fn chat_picker(chats: &[Chat], me: Option<&str>, theme: &Palette) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use cornichon::domain::MenuAction;
+    use cornichon::ports::{KeyCode, KeyEvent, KeyModifiers};
+
     use super::*;
 
     #[test]
     fn the_palette_lists_every_theme() {
         let menu = command_menu(&crate::tui::theme::BOOMSLANG);
         assert!(menu.is_ok());
+    }
+
+    #[test]
+    fn the_palette_lists_its_commands_when_it_opens() {
+        let menu = command_menu(&crate::tui::theme::BOOMSLANG);
+        assert!(menu.is_ok());
+        let Some(menu) = menu.ok() else {
+            return;
+        };
+        assert_eq!(menu.filtered_indices().len(), menu.items().len());
+    }
+
+    #[test]
+    fn the_palette_picks_the_status_command() {
+        let menu = command_menu(&crate::tui::theme::BOOMSLANG);
+        assert!(menu.is_ok());
+        let Some(mut menu) = menu.ok() else {
+            return;
+        };
+        for c in "status".chars() {
+            let _ = menu.update(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert!(matches!(
+            menu.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            MenuAction::Selected(item) if item.name() == "/status"
+        ));
     }
 
     #[test]

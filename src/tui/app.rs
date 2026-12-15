@@ -169,6 +169,9 @@ pub struct App {
     pub status: String,
     pub error: Option<String>,
     pub presence: HashMap<String, String>,
+    /// The signed-in person's own status message, the line under the
+    /// name.
+    pub my_status: Option<String>,
     pub overlay: Overlay,
     pub busy: bool,
     pub should_quit: bool,
@@ -316,6 +319,7 @@ impl App {
             status: "starting".to_string(),
             error: None,
             presence: HashMap::new(),
+            my_status: None,
             overlay: Overlay::None,
             busy: false,
             should_quit: false,
@@ -1109,13 +1113,16 @@ impl App {
     }
 
     /// Switch palette.
+    ///
+    /// The choice is kept in the cache, so the next run starts in it.
     pub fn set_theme(&mut self, theme: Palette) {
         self.theme = theme;
+        self.cache.set_theme(theme.name);
         self.cue(Cue::Theme);
         self.toast(
             ToastKind::Info,
             format!("Theme · {}", theme.name),
-            format!("{} — set ui.theme = \"{}\" to keep it", theme.tagline, theme.name),
+            format!("{} — kept for next time", theme.tagline),
         );
     }
 
