@@ -230,7 +230,10 @@ enum AppEvent {
     /// The messages that changed in every chat.
     Delta(DeltaRound),
     /// The delta query was refused; the chat's own page is fetched now.
-    DeltaRefused,
+    ///
+    /// The string is what the service said, so the reason is not lost
+    /// behind a summary of it.
+    DeltaRefused(String),
     /// The service asked us to slow down.
     ///
     /// `after` is how long to wait before talking to it again, and
@@ -2553,6 +2556,20 @@ fn messages_arrived(app: &mut App, chat_id: &str, page: MessagePage) {
 
 /// The changed messages arrived: merge them, and make what is new to
 /// the open chat glow, count below the fold and notify.
+/// The delta query was refused: the app registration has not been
+/// given the permission, so each chat's page is fetched from now on.
+///
+/// What the service said is kept in the message and in the log, so the
+/// reason is not lost behind a summary of it.
+fn delta_refused(app: &mut App, detail: &str) {
+    app.delta_works = false;
+    tracing::warn!(%detail, "the delta query was refused");
+    app.fail(format!(
+        "the app registration has not been given Chat.Read.All — the service says: {detail}. \
+         Each chat's page is fetched instead",
+    ));
+}
+
 fn delta_arrived(app: &mut App, round: DeltaRound) {
     app.cache.set_delta_cursor(round.cursor);
     let selected = app.selected_chat_id();
@@ -2717,15 +2734,7 @@ fn apply_event(app: &mut App, event: AppEvent) {
         AppEvent::Avatar(url, thumb) => avatar_arrived(app, url, Some(thumb)),
         AppEvent::AvatarFailed(url) => avatar_arrived(app, url, None),
         AppEvent::Delta(round) => delta_arrived(app, round),
-        AppEvent::DeltaRefused => {
-            // The delta query needs an app token with a permission the
-            // registration may not have. Asking again will not help, so
-            // the chat's own page is fetched from now on.
-            app.delta_works = false;
-            app.fail(
-                "the app registration has not been given Chat.Read.All — each chat's page is fetched instead",
-            );
-        }
+        AppEvent::DeltaRefused(detail) => delta_refused(app, &detail),
         AppEvent::ChatCreated(chat, message) => chat_created(app, &chat, *message),
         AppEvent::NewChatFailed(reason, text) => {
             app.compose.set(&text);
@@ -3015,11 +3024,11 @@ fn spawn_delta(
                 // asking again will not help.
                 if let boomslang::error::Error::Api {
                     status: 403,
-                    code: _,
-                    message: _,
-                } = err
+                    code,
+                    message,
+                } = &err
                 {
-                    drop(tx.send(AppEvent::DeltaRefused));
+                    drop(tx.send(AppEvent::DeltaRefused(format!("{code}: {message}"))));
                     return;
                 }
                 if let Some(event) = throttled(&err) {

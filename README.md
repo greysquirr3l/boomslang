@@ -170,43 +170,59 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    picks, and the directory ignores the port for a loopback address — but
    the address itself has to be registered. This is what the browser
    sign-in redirects back to.
-3. **API permissions → Add a permission → Microsoft Graph → Delegated
-   permissions**, and add:
+3. **API permissions → Add a permission → Microsoft Graph**, and add
+   what the tables below name: the delegated ones under "Delegated
+   permissions", the application ones under "Application permissions",
+   then **Grant admin consent**.
 
-   | Permission | Why |
+   #### The permissions boomslang needs
+
+   This is the whole list — nothing outside it is asked for. A permission
+   that is missing is named in the error when the feature is used, so a
+   registration that stops short of one still works, just less.
+
+   **Delegated permissions.** The person's own token. The person consents
+   for themselves, and no administrator is needed.
+
+   | Permission | What it unlocks |
    | --- | --- |
+   | `offline_access`, `openid`, `profile` | signing in, and the refresh token |
    | `User.Read` | who am I |
-   | `Chat.ReadWrite` | read chats and their messages; hide chats |
-   | `Chat.Create` | start a chat |
-   | `ChatMessage.Send` | send messages |
+   | `Chat.ReadWrite` | read chats and their messages, react, hide a chat, mark it read — it covers reading, so `Chat.Read` is not wanted alongside it |
+   | `Chat.Create` | start a chat, one to one or with a group |
+   | `ChatMessage.Send` | send messages, and quote one |
+   | `Presence.Read.All` | presence |
    | `Team.ReadBasic.All` | the teams you're in |
    | `Channel.ReadBasic.All` | their channels |
    | `ChannelMessage.Send` | post and reply in channels |
-   | `Presence.Read.All` | presence |
    | `Calendars.Read` | the calendar |
 
-   None of these needs an administrator: anyone can consent to them for
-   themselves.
+   **Delegated permissions that take an administrator's consent.** They
+   are asked for only when the feature is wanted, so they are not in the
+   code's default scope list: a first sign-in never stops at "needs admin
+   approval".
 
-   #### Optional permissions
-
-   | Permission | Unlocks | Admin consent |
+   | Permission | What it unlocks | Admin consent |
    | --- | --- | --- |
-   | `ChatMember.ReadWrite` | leaving group chats (`X`) | yes |
+   | `ChatMember.ReadWrite` | leaving a chat (`X`) | yes |
    | `ChannelMessage.Read.All` | reading channel threads | yes |
    | `ProfilePhoto.Read.All` | the pictures of people (`ui.avatars`) | yes |
 
-   The delta query needs one more, and it is not a delegated one:
-   `Chat.Read.All`, added under "Add a permission → Microsoft Graph →
-   Application permissions", which takes an administrator's consent as
-   well, and a client secret on the registration — see
-   [The delta query](#the-delta-query).
+   **Application permissions.** These are the application's own token,
+   from the client-credentials grant, so they need a client secret on the
+   registration and an administrator's consent.
 
-   To use one, add it here and to `scopes` in the config, then run
-   `boomslang login` again; an administrator can grant the consent on the
-   sign-in screen ("Consent on behalf of your organization") or under
-   **API permissions → Grant admin consent**. Without it, the feature says
-   which permission is missing.
+   | Permission | What it unlocks | Admin consent |
+   | --- | --- | --- |
+   | `Chat.Read.All` | the delta query | yes |
+   | `Calls.Initiate.All` | placing a call | yes |
+
+   The delegated permissions are what `scopes` in the config file holds.
+   To use one of the second table, add it to `scopes` as well as to the
+   registration, then run `boomslang login` again; an administrator can
+   grant the consent on the sign-in screen ("Consent on behalf of your
+   organization") or under **API permissions → Grant admin consent**.
+   Without it, the feature says which permission is missing.
 
    You can also leave this step out entirely. A permission that is not
    pre-registered is asked for on the consent screen the first time
@@ -255,6 +271,11 @@ delta_messages = true    # ask Graph what changed in every chat, in one call
 sync_read_state = false # tell Graph when a chat is read, so other devices agree
 avatars = true          # draw people with their own face, when the permission is there
 ```
+
+`scopes` holds the delegated permissions, and it is the first table of
+[the permissions boomslang needs](#the-permissions-boomslang-needs). The
+three that take an administrator's consent are not in it by default; add
+them there when you want the feature, then run `boomslang login` again.
 
 With `cache = true` (the default), the chat list and the newest 200
 messages of each chat you have opened are written to the platform cache
@@ -330,6 +351,13 @@ That means a client secret on the app registration, and
 `Chat.Read.All` added as an **application** permission, which takes an
 administrator's consent. Without either, boomslang fetches each chat's
 page as it always did, and says so.
+
+`Chat.Read.All` has to be consented as an application permission.
+Consenting it as a delegated one does nothing here: an app token carries
+only the application's own permissions, and Graph answers "Missing role
+permissions on the request" — which boomslang reports as the
+registration not having been given `Chat.Read.All`. The full list is in
+[the permissions boomslang needs](#the-permissions-boomslang-needs).
 
 The cursor is kept in the cache file, so the query carries on across
 restarts. The first round asks only for what changed from the moment it
@@ -518,7 +546,9 @@ Two limits are worth knowing before you plan around this:
 
 1. **The app registration needs a client secret** for the call paths, because
    they use the client-credentials grant. The chat and presence paths use
-   only the delegated user token and need no secret.
+   only the delegated user token and need no secret. `Calls.Initiate.All`
+   has to be consented as an application permission as well — see [the
+   permissions boomslang needs](#the-permissions-boomslang-needs).
 2. **Graph carries signalling, not media.** boomslang can create, answer,
    mute and terminate a call, but the audio needs the Teams media platform,
    which has no Rust SDK. You will see the call move through its states; you

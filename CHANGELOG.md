@@ -80,6 +80,11 @@ versions follow [semantic versioning](https://semver.org/).
 
 ### Fixed
 
+- The delta refusal says what the service said. The Graph error that
+  refused the delta query was thrown away and replaced with a summary of
+  it, and the toast cut that summary off, so the reason could not be
+  read. The code and the message are kept now — in the toast, in full,
+  and in the log.
 - A rate limit is answered instead of ignored. When Graph says 429, the
   wait it asked for is honoured, and a backoff of our own — five seconds,
   doubling with every refusal in a row, up to five minutes — is used
