@@ -26,7 +26,8 @@ use cornichon::{Motion, Palette, ShortcutsGroup, ShortcutsItem};
 use unicode_width::UnicodeWidthStr;
 
 use crate::api::chats::Chat;
-use crate::tui::app::{App, Confirm, Cue, Focus, Link, Overlay};
+use crate::tui::app::{App, Confirm, Cue, Focus, Link, Outgoing, Overlay};
+use crate::tui::files::{self, FileBrowser, Kind};
 use crate::tui::fx;
 use crate::tui::messages::{self, View};
 use crate::tui::reactions::{REACTIONS, ReactionPicker};
@@ -156,6 +157,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         (Overlay::Status(picker), Some(area)) => status_rows(picker, area),
         _ => Vec::new(),
     };
+    // The entries of the browser are where a click can pick one.
+    app.file_rows = match (&app.overlay, overlay_area) {
+        (Overlay::Files(browser), Some(area)) => file_rows(browser, area),
+        _ => Vec::new(),
+    };
     // The mention picker is a popup above the compose box rather than a
     // modal over everything, so it is drawn after the overlay.
     draw_mentions(frame, app, compose);
@@ -188,12 +194,11 @@ fn finish(frame: &mut Frame, app: &mut App, elapsed: std::time::Duration, area: 
 fn compose_height(app: &App, width: u16) -> u16 {
     let inner = usize::from(width.saturating_sub(4)).max(1);
     let (rows, _) = app.compose.layout(inner);
-    // A new chat has a row of its own saying who it is for, and a
-    // quoted reply has one saying what it answers.
+    // The rows under the title: who the message is for, what it
+    // answers, and the files that go with it.
     u16::try_from(rows.len().clamp(1, 6)).unwrap_or(1)
         + 2
-        + u16::from(app.is_new_chat())
-        + u16::from(app.quote.is_some())
+        + u16::try_from(app.note_rows()).unwrap_or(0)
 }
 
 fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -468,11 +473,11 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
         .map(|id| (id.clone(), app.glow(id)))
         .collect();
     let chat_id = chat.as_ref().map(|c| c.id.clone());
-    let outbox: Vec<(&str, f32)> = app
+    let outbox: Vec<(String, f32)> = app
         .outbox
         .iter()
         .filter(|o| Some(&o.chat_id) == chat_id.as_ref())
-        .map(|o| (o.text.as_str(), o.queued.elapsed().as_secs_f32()))
+        .map(|o| (pending_text(o), o.queued.elapsed().as_secs_f32()))
         .collect();
     let divider = app
         .divider
@@ -623,7 +628,7 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
         let hint = if app.is_new_chat() {
             " ⏎ send · ⌥⏎ newline · @ change who · Esc back "
         } else {
-            " ⏎ send · ⌥⏎ newline · @mention · :emoji: · Esc back "
+            " ⏎ send · ⌥⏎ newline · @mention · ^O attach · Esc back "
         };
         block = block.title_bottom(
             Line::from(Span::styled(hint, Style::default().fg(theme.faint))).right_aligned(),
@@ -643,34 +648,35 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     app.compose_area = area;
     frame.render_widget(block, area);
 
-    // A new chat says who it is for, and a quoted reply says what it
-    // answers; either way the editor sits a row lower.
-    let (note_line, editor) = if app.is_new_chat() || app.quote.is_some() {
+    // A new chat says who it is for, a quoted reply says what it
+    // answers, and the files say what goes with it; each of them is a
+    // row of its own, and the editor sits below them.
+    let mut notes: Vec<Line<'static>> = Vec::new();
+    if app.is_new_chat() {
+        notes.push(to_row(app, inner.width));
+    }
+    if app.quote.is_some() {
+        notes.push(quote_row(app, inner.width));
+    }
+    if !app.attachments.is_empty() {
+        notes.push(attachment_row(app, inner.width));
+    }
+    let notes_height = u16::try_from(notes.len()).unwrap_or(0);
+    for (row, note) in notes.iter().enumerate() {
         let line = Rect {
             x: inner.x,
-            y: inner.y,
+            y: inner.y + u16::try_from(row).unwrap_or(0),
             width: inner.width,
             height: 1,
         };
-        let rest = Rect {
-            x: inner.x,
-            y: inner.y + 1,
-            width: inner.width,
-            height: inner.height.saturating_sub(1),
-        };
-        (Some(line), rest)
-    } else {
-        (None, inner)
-    };
-    if let Some(line) = note_line {
-        let row = if app.is_new_chat() {
-            to_row(app, line.width)
-        } else {
-            quote_row(app, line.width)
-        };
-        frame.render_widget(Paragraph::new(row), line);
+        frame.render_widget(Paragraph::new(note.clone()), line);
     }
-    let inner = editor;
+    let inner = Rect {
+        x: inner.x,
+        y: inner.y + notes_height,
+        width: inner.width,
+        height: inner.height.saturating_sub(notes_height),
+    };
 
     let width = usize::from(inner.width).max(1);
     let (rows, (cursor_row, cursor_col)) = app.compose.layout(width);
@@ -758,6 +764,44 @@ fn quote_row(app: &App, width: u16) -> Line<'static> {
             Style::default().fg(theme.muted),
         ),
     ])
+}
+
+/// What the pending bubble says: the words that were written, and
+/// the files that go with them.
+fn pending_text(outgoing: &Outgoing) -> String {
+    let mut text = outgoing.text.clone();
+    if !outgoing.attachments.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("📎 ");
+        let names: Vec<String> = outgoing
+            .attachments
+            .iter()
+            .map(|file| file.name.clone())
+            .collect();
+        text.push_str(&names.join(", "));
+    }
+    text
+}
+
+/// The row that says which files go with the message.
+fn attachment_row(app: &App, width: u16) -> Line<'static> {
+    let theme = app.theme;
+    let mut text = String::from("📎 ");
+    for (i, file) in app.attachments.iter().enumerate() {
+        if i > 0 {
+            text.push_str(" · ");
+        }
+        text.push_str(&file.name);
+        text.push_str(" (");
+        text.push_str(&files::size_label(file.size));
+        text.push(')');
+    }
+    Line::from(Span::styled(
+        truncate(&text, usize::from(width)),
+        Style::default().fg(theme.text),
+    ))
 }
 
 fn draw_mentions(frame: &mut Frame, app: &App, compose: Rect) {
@@ -1005,6 +1049,17 @@ fn help_groups() -> Vec<ShortcutsGroup> {
             ],
         ),
         group(
+            "files",
+            "Files",
+            &[
+                ("^O", "attach a file"),
+                ("⏎", "pick the file, or the folder"),
+                ("space", "mark it, to send it with others"),
+                ("type", "narrow the list"),
+                ("⌫", "up a folder"),
+            ],
+        ),
+        group(
             "writing",
             "Writing",
             &[
@@ -1034,7 +1089,7 @@ fn draw_overlay(frame: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
     let box_area = match &app.overlay {
         Overlay::None | Overlay::Mentions(_) => return None,
         Overlay::Commands(menu) => {
-            let area = centered(area, 64, 16);
+            let area = centered(area, 64, 18);
             frame.render_widget(Clear, area);
             frame.render_widget(Block::default().style(Style::default().bg(theme.panel)), area);
             frame.render_widget(menu, area);
@@ -1051,6 +1106,7 @@ fn draw_overlay(frame: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
         Overlay::Confirm(confirm) => draw_confirm(frame, app, confirm, area),
         Overlay::Reactions(picker) => draw_reactions(frame, app, picker, area),
         Overlay::Status(picker) => draw_status_picker(frame, app, picker, area),
+        Overlay::Files(browser) => draw_file_browser(frame, app, browser, area),
     };
     if app.motion.ambient() {
         paint::flow_border(frame.buffer_mut(), box_area, &theme, app.t(), 1.0);
@@ -1230,6 +1286,134 @@ fn draw_status_picker(frame: &mut Frame, app: &App, picker: &StatusPicker, area:
     box_area
 }
 
+/// The browser of the files on this machine.
+fn draw_file_browser(
+    frame: &mut Frame,
+    app: &App,
+    browser: &FileBrowser,
+    area: Rect,
+) -> Rect {
+    let theme = app.theme;
+    let body = Style::default().bg(theme.panel);
+    let width: u16 = 74;
+    let inner = usize::from(width.saturating_sub(4)).max(1);
+
+    let mut lines = vec![Line::from(Span::styled(
+        truncate(&browser.dir().display().to_string(), inner),
+        body.fg(theme.text).add_modifier(Modifier::BOLD),
+    ))];
+
+    // The filter, and what it is finding.
+    let query = browser.query();
+    lines.push(Line::from(vec![
+        Span::styled("find: ", body.fg(theme.faint)),
+        Span::styled(
+            if query.is_empty() {
+                "type to narrow the list".to_string()
+            } else {
+                query.to_string()
+            },
+            body.fg(if query.is_empty() { theme.muted } else { theme.text }),
+        ),
+    ]));
+
+    if let Some(error) = browser.error() {
+        lines.push(Line::from(Span::styled(
+            truncate(error, inner),
+            body.fg(theme.danger),
+        )));
+    }
+
+    let entries = browser.visible();
+    for (row, entry) in entries.iter().enumerate() {
+        let chosen = browser.cursor() == row;
+        let marked = browser.is_marked(&entry.path);
+        let style = if chosen {
+            body.fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            body.fg(theme.text)
+        };
+        let glyph = match entry.kind {
+            Kind::Parent => "↰",
+            Kind::Dir => "📁",
+            Kind::File => "📄",
+        };
+        let size = if entry.kind == Kind::File {
+            files::size_label(entry.size)
+        } else {
+            String::new()
+        };
+        let name = truncate(&entry.name, inner.saturating_sub(12));
+        let mut spans = vec![
+            Span::styled(if chosen { "▸ " } else { "  " }, body),
+            Span::styled(if marked { "✓ " } else { "  " }, body.fg(theme.accent)),
+            Span::styled(format!("{glyph} "), body.fg(theme.muted)),
+            Span::styled(name, style),
+        ];
+        if !size.is_empty() {
+            spans.push(Span::styled(format!(" {size}"), body.fg(theme.faint)));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    // The files that are marked go together.
+    let marked = browser.marked();
+    if !marked.is_empty() {
+        let names: Vec<String> = marked
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        lines.push(Line::from(vec![
+            Span::styled("marked: ", body.fg(theme.faint)),
+            Span::styled(
+                truncate(&names.join(", "), inner.saturating_sub(8)),
+                body.fg(theme.accent),
+            ),
+        ]));
+    }
+
+    lines.push(Line::from(Span::styled(
+        " ↑↓ move · ⏎ pick · space mark · ⌫ up · Esc close ",
+        body.fg(theme.muted),
+    )));
+
+    let height = u16::try_from(lines.len() + 2).unwrap_or(12);
+    let box_area = centered(area, width, height);
+    frame.render_widget(Clear, box_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.accent))
+        .style(body)
+        .padding(Padding::horizontal(1));
+    frame.render_widget(Paragraph::new(lines).block(block), box_area);
+    box_area
+}
+
+/// Where each entry of the browser was drawn, so a click can pick it.
+fn file_rows(browser: &FileBrowser, area: Rect) -> Vec<(Rect, usize)> {
+    let inner = area.inner(Margin {
+        horizontal: 2,
+        vertical: 1,
+    });
+    let first = inner.y.saturating_add(2);
+    browser
+        .visible()
+        .iter()
+        .enumerate()
+        .map(|(row, _)| {
+            let y = first.saturating_add(u16::try_from(row).unwrap_or(0));
+            (
+                Rect::new(inner.x, y, inner.width, 1),
+                row,
+            )
+        })
+        .collect()
+}
+
 fn draw_help(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     let theme = app.theme;
     let mut themes = vec![Span::styled("themes  ", Style::default().fg(theme.faint))];
@@ -1276,6 +1460,7 @@ mod tests {
 
     use super::*;
     use crate::api::chats::{Chat, ChatMessage, IdentitySet, MessageBody, MessagePage, User};
+    use crate::testkit::OrDie;
     use crate::cache::MessageCache;
     use cornichon::{ColorDepth, Density, ToastKind};
 
@@ -1361,6 +1546,33 @@ mod tests {
         let text = screen(&mut a, 120, 40);
         assert!(text.contains("/status"), "{text}");
         assert!(text.contains("your own presence"), "{text}");
+    }
+
+    #[test]
+    fn the_browser_shows_the_files_of_the_folder() {
+        let mut a = app();
+        a.motion = Motion::Off;
+        let dir = std::env::temp_dir().join(format!("boomslang-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).or_die("a folder");
+        std::fs::write(dir.join("notes.txt"), b"notes").or_die("a file");
+        a.overlay = Overlay::Files(FileBrowser::new(&dir));
+        let text = screen(&mut a, 120, 40);
+        assert!(text.contains("notes.txt"), "{text}");
+        assert!(text.contains("find:"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_files_that_go_with_the_message_are_shown() {
+        let mut a = app();
+        a.attachments.push(crate::tui::files::Attachment {
+            name: "notes.txt".into(),
+            path: std::path::PathBuf::from("/tmp/notes.txt"),
+            size: 2048,
+        });
+        let text = screen(&mut a, 120, 40);
+        assert!(text.contains("notes.txt"), "{text}");
+        assert!(text.contains("2 KB"), "{text}");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::api::chats::{
     Attachment, Chat, ChatMessage, Chats, DeltaRound, MessagePage, OutgoingBody, OutgoingMessage,
     Profile, UserIdentity,
 };
-use crate::api::files::Files;
+use crate::api::files::{Files, Upload};
 use crate::api::graph::GraphClient;
 use crate::api::presence::{self, Presence, UserPresence};
 use crate::api::search::{MessageHit, Person, Search};
@@ -388,6 +388,48 @@ impl TeamsClient {
         bytes: &[u8],
     ) -> Result<ChatMessage> {
         Files::new(&self.graph).upload(chat_id, name, bytes).await
+    }
+
+    /// Puts several files in a chat, as one message that carries them.
+    ///
+    /// The message is the one that would have gone out anyway: the
+    /// words, and the people they name. Without any words, the
+    /// message carries the files alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Graph refuses.
+    pub async fn upload_files(
+        &self,
+        chat_id: &str,
+        files: &[Upload],
+        message: &OutgoingMessage,
+    ) -> Result<ChatMessage> {
+        Files::new(&self.graph)
+            .upload_files(chat_id, files, message)
+            .await
+    }
+
+    /// Puts several files in a channel, as one message that carries
+    /// them.
+    ///
+    /// The files go into the team's `SharePoint` library, in the folder
+    /// that backs the channel. With `reply_to`, the message is a
+    /// reply in that thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Graph refuses.
+    pub async fn upload_to_channel(
+        &self,
+        channel: &ChannelRef,
+        reply_to: Option<&str>,
+        files: &[Upload],
+        message: &OutgoingMessage,
+    ) -> Result<ChatMessage> {
+        Files::new(&self.graph)
+            .upload_to_channel(channel, reply_to, files, message)
+            .await
     }
 
     /// The bytes of a picture hosted on Graph.

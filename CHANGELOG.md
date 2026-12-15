@@ -8,6 +8,34 @@ versions follow [semantic versioning](https://semver.org/).
 
 ### Added
 
+- Files can be attached to a message. `^O` (or `/attach`) opens a
+  browser of the files on this machine: the folders and the files
+  beside the cursor, a filter that narrows them as you type, and
+  `space` to mark several so that they go out together. The files are
+  shown under the compose box, and the message you write goes out with
+  them — one message carries the words and the files. `⌫` on an empty
+  compose box takes the last file off, and the files go when another
+  chat is opened, because they belong to the conversation they were
+  chosen in. The files are put in the chat's own folder in OneDrive or
+  SharePoint, and a file of a name that is already there is renamed
+  rather than replacing the one the last message points at. A channel
+  is in it too: the files go into the team's SharePoint library, in
+  the folder that backs the channel, and a reply in a thread carries
+  them with it. That library is behind a permission of its own,
+  `Sites.ReadWrite.All`, so a channel needs an administrator's consent
+  before a file can go into it; without it the app says which
+  permission is missing. The files of a chat live in the person's own
+  drive, so a file in a chat needs `Files.ReadWrite`, which a person
+  can consent to for themselves, and it is in the code's default scope
+  list.
+
+  The body of a message that carries files is HTML, and every file is
+  marked in it: Graph reads the marker to know there is a file on the
+  message, and refuses a message whose body does not carry one — it
+  answers "Body does not contain marker for attachment with Id ...".
+  The mark is the id of the file, which is the guid the drive gives
+  it, braces and all.
+
 - Your own status can be set from the window. Click the presence at the
   top of the window — the dot beside your name — and a picker opens:
   the states are a list, the line under your name is a box you can type

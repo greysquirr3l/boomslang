@@ -332,6 +332,23 @@ pub fn incoming(app: &App, step: usize) -> Option<(Vec<Chat>, String, MessagePag
 }
 
 /// The message Graph would hand back for something you sent.
+/// A message of yours that carries files, in the demo.
+///
+/// There is no drive to put files in here, so the message names them
+/// instead.
+pub fn sent_with_files(text: &str, step: u64, names: &[String]) -> ChatMessage {
+    let mut message = sent(text, step);
+    message.attachments = names
+        .iter()
+        .map(|name| Attachment {
+            content_type: Some("reference".into()),
+            name: Some(name.clone()),
+            ..Default::default()
+        })
+        .collect();
+    message
+}
+
 pub fn sent(text: &str, step: u64) -> ChatMessage {
     let mut html = String::new();
     for line in text.split('\n') {

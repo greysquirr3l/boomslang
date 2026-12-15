@@ -19,6 +19,7 @@ pub fn command_menu(theme: &Palette) -> Result<SlashMenu> {
         ("/unread", "Jump to the next chat with unread messages"),
         ("/search", "Search the chat list"),
         ("/new", "Start a new chat with someone"),
+        ("/attach", "Attach a file to the message"),
         ("/pin", "Pin the selected chat to the top, or unpin it"),
         ("/hide", "Hide the selected chat, or show it again"),
         ("/leave", "Leave the selected group chat"),

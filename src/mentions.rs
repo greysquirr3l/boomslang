@@ -108,8 +108,8 @@ pub fn compose(text: &str, drafts: &[DraftMention]) -> OutgoingMessage {
     }
 }
 
-/// Escape the text around a mention for the HTML body Graph wants.
-fn escape(text: &str) -> String {
+/// Escape the text for the HTML body Graph wants.
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
