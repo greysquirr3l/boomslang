@@ -223,7 +223,7 @@ mod tests {
         for _ in 0..30 {
             let _ = picker.update(key(KeyCode::Down));
         }
-        assert_eq!(picker.state(), "outofoffice");
+        assert_eq!(picker.state(), "offline");
     }
 
     #[test]

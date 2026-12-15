@@ -851,6 +851,12 @@ const AMBIENT_FRAME: Duration = Duration::from_millis(66);
 /// How often the demo's people say something.
 const DEMO_CHATTER: Duration = Duration::from_secs(8);
 
+/// How often the application's presence session is put again.
+///
+/// A session lasts four hours at the most; this keeps it alive while
+/// the app runs, without asking Graph more often than it needs.
+const KEEP_PRESENCE: Duration = Duration::from_secs(120);
+
 /// What the event loop hands every action.
 struct Ctx {
     /// The connection to Teams; `None` in the demo.
@@ -2002,6 +2008,7 @@ fn poll_graph(app: &mut App, ctx: &Ctx) {
         return;
     }
     ctx.refresh_with_presence(app.term_focused);
+    keep_presence(app, ctx);
     // The delta query brings the new messages of every chat in one
     // call. It is an application-only query, so it needs a client
     // secret and a registration with Chat.Read.All; without them the
@@ -2018,6 +2025,37 @@ fn poll_graph(app: &mut App, ctx: &Ctx) {
     if let Some(chat_id) = app.selected_chat_id() {
         request_latest(app, ctx, chat_id);
     }
+}
+
+/// Put the application's presence session again.
+///
+/// A presence session lasts four hours at the most, so it is put
+/// again while the app runs: the state the person chose stays the
+/// state Teams shows.
+fn keep_presence(app: &mut App, ctx: &Ctx) {
+    let Some(client) = &ctx.client else {
+        return;
+    };
+    let Some(state) = app.my_presence_state.clone() else {
+        return;
+    };
+    let Some(me) = app.me.clone() else {
+        return;
+    };
+    let now = Instant::now();
+    if app
+        .presence_asserted
+        .is_some_and(|at| now.saturating_duration_since(at) < KEEP_PRESENCE)
+    {
+        return;
+    }
+    app.presence_asserted = Some(now);
+    let client = client.clone();
+    tokio::spawn(async move {
+        if let Err(err) = client.keep_presence(&me, &state).await {
+            tracing::debug!(error = %err, "could not put the presence session again");
+        }
+    });
 }
 
 /// Tell Graph that the open chat has been read, when it has not been
@@ -2257,13 +2295,41 @@ fn status_arrived(
         app.my_status = (!message.is_empty()).then_some(message);
     }
     if let Some(presence) = presence {
+        let shown = presence.label();
         if let Some(id) = app.me.clone() {
-            app.presence.insert(id, presence.label());
+            app.presence.insert(id, shown.clone());
         }
-        app.toast(ToastKind::Success, "Status", presence.label());
+        // The service has the last word. When it did not take the
+        // state that was asked for — another client may be holding on
+        // to its own — that is said, rather than a change that did
+        // not happen.
+        if held(&label, &presence) {
+            app.toast(
+                ToastKind::Error,
+                "Status",
+                format!("Teams kept your presence at {shown}"),
+            );
+        } else {
+            app.toast(ToastKind::Success, "Status", shown);
+        }
     } else {
         app.toast(ToastKind::Success, "Status", label);
     }
+}
+
+/// Whether the presence the service shows is not the one that was
+/// asked for.
+///
+/// The label is the state that was asked for, when a state was asked
+/// for at all.
+fn held(label: &str, presence: &UserPresence) -> bool {
+    let Some(state) = presence::state(label) else {
+        return false;
+    };
+    let Some(availability) = presence.availability.as_deref() else {
+        return false;
+    };
+    !state.availability().eq_ignore_ascii_case(availability)
 }
 
 /// What a `/status` command asks for.
@@ -2306,6 +2372,11 @@ fn set_status(app: &mut App, ctx: &Ctx, command: StatusCommand) {
     let Some(me) = app.me.clone() else {
         return;
     };
+    if let StatusCommand::Set(state) = &command {
+        // The session is put again while the app runs, so the state
+        // the person chose does not lapse.
+        app.my_presence_state = Some(state.clone());
+    }
     app.busy = true;
     app.status = "setting the status".to_string();
     let tx = ctx.tx.clone();
@@ -2372,6 +2443,11 @@ fn set_own_status(app: &mut App, ctx: &Ctx, state: Option<String>, message: Opti
     };
     if state.is_none() && message.is_none() {
         return;
+    }
+    if let Some(state) = &state {
+        // The session is put again while the app runs, so the state
+        // the person chose does not lapse.
+        app.my_presence_state = Some(state.clone());
     }
     app.busy = true;
     app.status = "setting the status".to_string();
@@ -3747,6 +3823,20 @@ mod tests {
         let action = handle_mouse(&mut app, click);
         assert!(action.is_none());
         assert!(matches!(app.overlay, Overlay::Status(_)));
+    }
+
+    #[test]
+    fn a_presence_that_is_not_the_one_asked_for_is_noted() {
+        let asked = UserPresence {
+            id: None,
+            availability: Some("Available".into()),
+            activity: Some("Available".into()),
+            out_of_office_settings: None,
+        };
+        assert!(!held("available", &asked));
+        assert!(held("busy", &asked));
+        // A label that is not a state is not a state that was asked for.
+        assert!(!held("your status", &asked));
     }
 
     #[test]

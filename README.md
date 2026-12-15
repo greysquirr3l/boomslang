@@ -126,12 +126,13 @@ and call signalling — in the terminal.
   back.
 - **Your own status.** Click the presence at the top of the window — the
   dot beside your name — and a picker opens. `↑` `↓` or a click chooses
-  the state (available, busy, in a call, in a meeting, presenting, do
-  not disturb, be right back, away, offline, out of office) and the line
-  under your name is written in the box below it. `⏎` — or a click on
-  one of the states — puts it to Teams, and only what you changed is
-  sent: a picker that is opened and closed again changes nothing. The
-  command line says the same thing —
+  the state (available, busy, in a call, presenting, do not disturb, be
+  right back, away, offline) and the line under your name is written in
+  the box below it. `⏎` — or a click on one of the states — puts it to
+  Teams, and only what you changed is sent: a picker that is opened and
+  closed again changes nothing. A meeting and an out-of-office are not
+  on the list: Teams works those out from your calendar. The command
+  line says the same thing —
   `boomslang presence --set busy`, `boomslang presence --status "heads
   down"` — and so does `/status` in the command palette.
 

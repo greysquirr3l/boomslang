@@ -1188,8 +1188,8 @@ fn draw_status_picker(frame: &mut Frame, app: &App, picker: &StatusPicker, area:
         lines.push(Line::from(vec![
             Span::styled(if chosen { " ▸ " } else { "   " }, body),
             Span::styled(
-                fx::presence_glyph(state.availability),
-                body.fg(fx::presence_color(state.availability, &theme)),
+                fx::presence_glyph(state.availability()),
+                body.fg(fx::presence_color(state.availability(), &theme)),
             ),
             Span::styled(format!(" {}", state.label), style),
         ]));

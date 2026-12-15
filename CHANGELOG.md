@@ -17,8 +17,8 @@ versions follow [semantic versioning](https://semver.org/).
   again changes nothing.
 
 - Your own presence and status message can be set. `boomslang presence
-  --set busy` sets the availability — available, busy, away,
-  donotdisturb, berightback, offline, and the rest — and
+  --set busy` sets the availability — available, busy, inacall,
+  presenting, donotdisturb, berightback, away, offline — and
   `boomslang presence --status "heads down"` sets the line under your
   name. `--for 8h` says how long it lasts, and `--clear-status` takes
   the message back. The command palette has the same thing:
@@ -110,6 +110,16 @@ versions follow [semantic versioning](https://semver.org/).
   is [#5](https://github.com/greysquirr3l/boomslang/issues/5).
 
 ### Fixed
+
+- Setting your own presence now takes. Graph has two ways of being
+  told about a presence — the person's own preferred presence, and the
+  presence session an application holds while it runs — and only the
+  second one is what the service shows while a client is signed in.
+  Setting it now puts both, and the app keeps its session alive while
+  it runs, so the state lasts as long as the app is open. The service
+  has the last word: when it does not take the state that was asked
+  for, the app says which state it is showing rather than reporting a
+  change that did not happen.
 
 - The command palette filters again. Its filter was seeded with the "/"
   that opens it, while every command's name was compared without its

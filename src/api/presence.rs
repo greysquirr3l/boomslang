@@ -33,81 +33,87 @@ impl UserPresence {
 }
 
 /// One of the states a person can be set to.
+///
+/// Graph has two ways of being told, and they do not take the same
+/// states. The *preferred* presence is what the person chose for
+/// themselves; the *session* presence is what an application says
+/// while it is running. A state carries the pair each of them takes,
+/// and `None` where Graph refuses that one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct State {
     /// The name a person would say.
     pub name: &'static str,
     /// How the state is shown.
     pub label: &'static str,
-    /// The availability Graph expects.
-    pub availability: &'static str,
-    /// The activity Graph expects.
-    pub activity: &'static str,
+    /// The availability and activity the preferred presence takes.
+    pub preferred: Option<(&'static str, &'static str)>,
+    /// The availability and activity an application session takes.
+    pub session: Option<(&'static str, &'static str)>,
+}
+
+impl State {
+    /// The availability Graph reports for this state, which is what the
+    /// colour and the glyph are drawn from.
+    pub fn availability(&self) -> &'static str {
+        self.session
+            .or(self.preferred)
+            .map_or("Available", |(availability, _)| availability)
+    }
 }
 
 /// The states a person can be set to, and what Graph wants for each.
 ///
-/// `Offline` is the odd one: its activity is `OffWork`.
+/// A state that Graph refuses outright is not here: a meeting and an
+/// out-of-office are worked out from the calendar, and setting them
+/// has no effect.
 pub const STATES: &[State] = &[
     State {
         name: "available",
         label: "Available",
-        availability: "Available",
-        activity: "Available",
+        preferred: Some(("Available", "Available")),
+        session: Some(("Available", "Available")),
     },
     State {
         name: "busy",
         label: "Busy",
-        availability: "Busy",
-        activity: "Busy",
+        preferred: Some(("Busy", "Busy")),
+        session: None,
     },
     State {
         name: "inacall",
         label: "In a call",
-        availability: "Busy",
-        activity: "InACall",
-    },
-    State {
-        name: "inameeting",
-        label: "In a meeting",
-        availability: "InAMeeting",
-        activity: "InAMeeting",
+        preferred: None,
+        session: Some(("Busy", "InACall")),
     },
     State {
         name: "presenting",
         label: "Presenting",
-        availability: "Presenting",
-        activity: "Presenting",
+        preferred: None,
+        session: Some(("DoNotDisturb", "Presenting")),
     },
     State {
         name: "donotdisturb",
         label: "Do not disturb",
-        availability: "DoNotDisturb",
-        activity: "DoNotDisturb",
+        preferred: Some(("DoNotDisturb", "DoNotDisturb")),
+        session: None,
     },
     State {
         name: "berightback",
         label: "Be right back",
-        availability: "BeRightBack",
-        activity: "BeRightBack",
+        preferred: Some(("BeRightBack", "BeRightBack")),
+        session: None,
     },
     State {
         name: "away",
         label: "Away",
-        availability: "Away",
-        activity: "Away",
+        preferred: Some(("Away", "Away")),
+        session: Some(("Away", "Away")),
     },
     State {
         name: "offline",
         label: "Offline",
-        availability: "Offline",
-        activity: "OffWork",
-    },
-    State {
-        name: "outofoffice",
-        label: "Out of office",
-        availability: "OutOfOffice",
-        activity: "OutOfOffice",
+        preferred: Some(("Offline", "OffWork")),
+        session: None,
     },
 ];
 
@@ -116,12 +122,9 @@ pub const STATES: &[State] = &[
 /// The name is matched without case, dashes and underscores, so
 /// `do-not-disturb`, `DoNotDisturb` and `donotdisturb` all name the
 /// same state.
-pub fn state(name: &str) -> Option<(&'static str, &'static str)> {
+pub fn state(name: &str) -> Option<&'static State> {
     let wanted = key(name);
-    STATES
-        .iter()
-        .find(|s| key(s.name) == wanted)
-        .map(|s| (s.availability, s.activity))
+    STATES.iter().find(|s| key(s.name) == wanted)
 }
 
 /// The names of the states, for an error that lists them.
@@ -139,10 +142,14 @@ pub fn state_for(presence: &str) -> Option<usize> {
     let (availability, activity) = presence.split_once(" (").map_or((presence, ""), |(a, rest)| {
         (a, rest.strip_suffix(')').unwrap_or(rest))
     });
-    STATES.iter().position(|s| {
-        s.availability.eq_ignore_ascii_case(availability)
-            && (activity.is_empty() || s.activity.eq_ignore_ascii_case(activity))
-    })
+    let same = |(a, act): (&str, &str)| {
+        a.eq_ignore_ascii_case(availability)
+            && (activity.is_empty() || act.eq_ignore_ascii_case(activity))
+    };
+    STATES
+        .iter()
+        .position(|s| s.preferred.is_some_and(same))
+        .or_else(|| STATES.iter().position(|s| s.session.is_some_and(same)))
 }
 
 /// A name with its case, dashes and underscores dropped.
@@ -180,6 +187,18 @@ pub fn duration(text: &str) -> Option<String> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PreferredPresence<'a> {
+    availability: &'a str,
+    activity: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiration_duration: Option<&'a str>,
+}
+
+/// The body of `setPresence`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionPresence<'a> {
+    /// The application that owns the session.
+    session_id: &'a str,
     availability: &'a str,
     activity: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,6 +294,37 @@ impl<'a> Presence<'a> {
             .await
     }
 
+    /// `POST /users/{id}/presence/setPresence` — the state of the
+    /// application's own presence session.
+    ///
+    /// This is the one that takes effect while the application is
+    /// running. The preferred presence is what the person chose for
+    /// themselves, and a client that is signed in can hold on to its
+    /// own state instead; a session is what an application says, and
+    /// the two are put to Graph together.
+    ///
+    /// The session is the application's id, so the state it carries
+    /// belongs to this application and expires with the duration
+    /// given.
+    pub async fn set_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        availability: &str,
+        activity: &str,
+        duration: Option<&str>,
+    ) -> Result<()> {
+        let body = SessionPresence {
+            session_id,
+            availability,
+            activity,
+            expiration_duration: duration,
+        };
+        self.graph
+            .post_no_content(&format!("/users/{user_id}/presence/setPresence"), &body)
+            .await
+    }
+
     /// `POST /users/{id}/presence/clearUserPreferredPresence` — the
     /// "Reset status" of Teams.
     pub async fn clear_preferred(&self, user_id: &str) -> Result<()> {
@@ -324,14 +374,36 @@ mod tests {
 
     #[test]
     fn a_state_is_named_the_way_a_person_would_say_it() {
-        assert_eq!(state("busy"), Some(("Busy", "Busy")));
-        assert_eq!(state("DoNotDisturb"), Some(("DoNotDisturb", "DoNotDisturb")));
+        assert_eq!(state("busy").and_then(|s| s.preferred), Some(("Busy", "Busy")));
         assert_eq!(
-            state("do-not-disturb"),
+            state("DoNotDisturb").and_then(|s| s.preferred),
             Some(("DoNotDisturb", "DoNotDisturb"))
         );
-        assert_eq!(state("offline"), Some(("Offline", "OffWork")));
-        assert_eq!(state("waving"), None);
+        assert_eq!(
+            state("do-not-disturb").and_then(|s| s.preferred),
+            Some(("DoNotDisturb", "DoNotDisturb"))
+        );
+        assert_eq!(
+            state("offline").and_then(|s| s.preferred),
+            Some(("Offline", "OffWork"))
+        );
+        assert!(state("waving").is_none());
+    }
+
+    #[test]
+    fn a_state_carries_the_pair_each_of_graphs_ways_takes() {
+        // The session is what an application says while it runs, and
+        // it takes fewer states than the preferred presence does.
+        assert_eq!(
+            state("available").and_then(|s| s.session),
+            Some(("Available", "Available"))
+        );
+        assert_eq!(
+            state("inacall").and_then(|s| s.session),
+            Some(("Busy", "InACall"))
+        );
+        assert_eq!(state("busy").and_then(|s| s.session), None);
+        assert_eq!(state("inacall").and_then(|s| s.preferred), None);
     }
 
     #[test]
@@ -392,13 +464,34 @@ mod tests {
         for entry in STATES {
             assert_ne!(entry.name, "");
             assert_ne!(entry.label, "");
-            assert_ne!(entry.availability, "");
-            assert_ne!(entry.activity, "");
-            assert_eq!(
-                state(entry.name),
-                Some((entry.availability, entry.activity))
-            );
+            assert!(entry.preferred.is_some() || entry.session.is_some());
+            for (availability, activity) in [entry.preferred, entry.session]
+                .into_iter()
+                .flatten()
+            {
+                assert_ne!(availability, "");
+                assert_ne!(activity, "");
+            }
+            assert_eq!(state(entry.name).map(|s| s.name), Some(entry.name));
+            assert_ne!(entry.availability(), "");
         }
+    }
+
+    #[test]
+    fn the_session_body_names_the_application_that_owns_it() {
+        let body = SessionPresence {
+            session_id: "app-1",
+            availability: "Available",
+            activity: "Available",
+            expiration_duration: Some("PT4H"),
+        };
+        let json = serde_json::to_value(&body).unwrap_or_default();
+        assert_eq!(json.get("sessionId").and_then(|v| v.as_str()), Some("app-1"));
+        assert_eq!(
+            json.get("expirationDuration").and_then(|v| v.as_str()),
+            Some("PT4H")
+        );
+        assert!(json.get("session_id").is_none());
     }
 
     #[test]
