@@ -281,14 +281,6 @@ impl ChatMessage {
 
     /// The pictures the message carries, as the urls they live at.
     ///
-    /// The picture of the person who wrote it, if they have one.
-    ///
-    /// The url is the one Graph keeps the picture at, and it is what
-    /// the cache is keyed by.
-    pub fn author_photo(&self) -> Option<String> {
-        Some(crate::api::photos::photo_url(self.author_id()?))
-    }
-
     /// Teams keeps a pasted picture as hosted content on the message
     /// and links to it from the body; the link is the only way back to
     /// it, so a message with no link has no picture to show.

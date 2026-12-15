@@ -4,6 +4,5 @@ pub mod channels;
 pub mod chats;
 pub mod files;
 pub mod graph;
-pub mod photos;
 pub mod presence;
 pub mod search;
