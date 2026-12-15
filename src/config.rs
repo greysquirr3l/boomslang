@@ -153,13 +153,6 @@ pub struct UiConfig {
     /// is off unless it is asked for.
     #[serde(default)]
     pub sync_read_state: bool,
-    /// Fetch the pictures of the people in the chat.
-    ///
-    /// The pictures are fetched in the background and kept, so a person
-    /// is drawn with their own face rather than with their initials.
-    /// It needs the ProfilePhoto.Read.All permission.
-    #[serde(default = "default_true")]
-    pub avatars: bool,
 }
 
 fn default_theme() -> String {
@@ -206,10 +199,6 @@ const fn default_cache() -> bool {
     true
 }
 
-const fn default_avatars() -> bool {
-    true
-}
-
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
@@ -227,7 +216,6 @@ impl Default for UiConfig {
             splash: true,
             delta_messages: true,
             sync_read_state: false,
-            avatars: default_avatars(),
         }
     }
 }

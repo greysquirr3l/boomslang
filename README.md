@@ -111,7 +111,11 @@ and call signalling — in the terminal.
   background, so the conversation keeps moving while it does. Under it
   is a link to the picture itself, for when the small copy is not
   enough — `[ui] pictures` can leave the blocks out, or leave the
-  link out, as you please.
+  link out, as you please. The pictures *of people* — the avatar beside
+  each message — are off for now: they came out as noise rather than a
+  face, and the issue that tracks the work is
+  [#5](https://github.com/greysquirr3l/boomslang/issues/5). People are
+  drawn with their initials until then.
 - **Mouse.** The wheel scrolls whatever it is over; clicks pick chats and
   focus panes. Clicking a section heading folds that section away, and
   clicking it again opens it — the arrow beside the name says which way
@@ -220,7 +224,6 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    | --- | --- | --- |
    | `ChatMember.ReadWrite` | leaving a chat (`X`) | yes |
    | `ChannelMessage.Read.All` | reading channel threads | yes |
-   | `ProfilePhoto.Read.All` | the pictures of people (`ui.avatars`) | yes |
 
    **Application permissions.** These are the application's own token,
    from the client-credentials grant, so they need a client secret on the
@@ -287,7 +290,6 @@ pictures = "auto"       # blocks with a link to the picture; blocks or link alon
 splash = true           # the opening animation
 delta_messages = true    # ask Graph what changed in every chat, in one call
 sync_read_state = false # tell Graph when a chat is read, so other devices agree
-avatars = true          # draw people with their own face, when the permission is there
 ```
 
 `scopes` holds the delegated permissions, and it is the first table of

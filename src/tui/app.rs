@@ -290,18 +290,6 @@ pub struct App {
     pub image_failed: HashSet<String>,
     /// The chat and message count the pictures were last looked for in.
     pub image_scan: Option<(String, usize)>,
-    /// The pictures of the people in the open chat, by the address
-    /// they are at.
-    pub avatars: images::Cache,
-    /// The pictures of people being fetched, so they are not fetched
-    /// twice.
-    pub avatar_loading: HashSet<String>,
-    /// The pictures of people that could not be fetched, so they are
-    /// not tried again and again.
-    pub avatar_failed: HashSet<String>,
-    /// The chat and message count the pictures of people were last
-    /// looked for in.
-    pub avatar_scan: Option<(String, usize)>,
     /// Where notifications go, and whether they are wanted at all.
     pub notifier: Notifier,
     /// Whether a live chat list has arrived this session.
@@ -365,10 +353,6 @@ impl App {
             image_loading: HashSet::new(),
             image_failed: HashSet::new(),
             image_scan: None,
-            avatars: images::Cache::default(),
-            avatar_loading: HashSet::new(),
-            avatar_failed: HashSet::new(),
-            avatar_scan: None,
             picture_mode: images::Pictures::Both,
             sidebar_offset: 0,
             sidebar_hits: Vec::new(),

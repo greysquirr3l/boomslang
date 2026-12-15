@@ -98,6 +98,17 @@ versions follow [semantic versioning](https://semver.org/).
   link: a click on it opens the file in a browser, where the person's
   own session is what signs them in.
 
+### Removed
+
+- The pictures of people are off for now. The avatar beside a message
+  came out as colour noise instead of a face, because the picture was
+  point-sampled rather than scaled down, and there is no way to undo
+  that in a four-cell gutter. People in a chat are drawn with their
+  initials again, and the app no longer asks Graph for their pictures
+  at all, so `ProfilePhoto.Read.All` is not needed. The pictures
+  shared in messages are still drawn. The issue that tracks the work
+  is [#5](https://github.com/greysquirr3l/boomslang/issues/5).
+
 ### Fixed
 
 - The command palette filters again. Its filter was seeded with the "/"
