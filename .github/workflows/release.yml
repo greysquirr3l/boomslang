@@ -126,6 +126,10 @@ jobs:
       # Creating the release and attaching assets is a write to `contents`; the
       # workflow-wide default is read-only.
       contents: write
+    outputs:
+      # The jobs after this one run only when the release is a draft this
+      # workflow owns. A release that is already published is left alone.
+      ready: ${{ steps.draft.outputs.ready }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +161,7 @@ jobs:
             } > notes.md
           fi
       - name: Create the draft release
+        id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.resolve-tag.outputs.tag }}
@@ -166,10 +171,25 @@ jobs:
           # there. The draft is edited rather than recreated, so the notes of
           # a later fix land on the same release.
           if gh release view "${TAG}" > /dev/null 2>&1; then
-            echo "::notice::${TAG} already exists; updating its notes"
+            # The release is there. If it is already published, it is out:
+            # pulling it back into a draft would take a published release
+            # off the download page and replace the notes a maintainer
+            # wrote with the changelog's.
+            #
+            # A tag that was moved by hand lands here. The pipeline
+            # resolves the release from the commit Auto Tag tagged, but a
+            # moved tag points at a commit the pipeline never tagged, and
+            # the next run finds it there. This check is the only thing
+            # between a moved tag and an unpublishing.
+            state="$(gh release view "${TAG}" --json isDraft --jq .isDraft)"
+            if [ "${state}" != "true" ]; then
+              echo "::notice title=Already published::${TAG} is already published; nothing to do"
+              echo "ready=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "::notice::${TAG} already exists as a draft; updating its notes"
             gh release edit "${TAG}" --notes-file notes.md --title "boomslang ${TAG}" --draft
-            exit 0
-          fi
+          else
           # No `--target`: the tag already exists, so the release attaches
           # to it. The field is `target_commitish`, which the API validates
           # as a branch or a commit SHA and refuses as a tag name with a
@@ -178,6 +198,8 @@ jobs:
             --draft \
             --title "boomslang ${TAG}" \
             --notes-file notes.md
+          fi
+          echo "ready=true" >> "${GITHUB_OUTPUT}"
 
   # A release is a binary on a download page. The matrix builds the client
   # for the systems a person actually runs it on.
@@ -187,7 +209,7 @@ jobs:
   binaries:
     name: binaries (${{ matrix.label }})
     needs: [resolve-tag, draft]
-    if: needs.resolve-tag.outputs.tag != ''
+    if: needs.resolve-tag.outputs.tag != '' && needs.draft.outputs.ready == 'true'
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -295,7 +317,7 @@ jobs:
   publish:
     name: publish
     needs: [resolve-tag, draft, binaries]
-    if: needs.resolve-tag.outputs.tag != ''
+    if: needs.resolve-tag.outputs.tag != '' && needs.draft.outputs.ready == 'true'
     runs-on: ubuntu-latest
     environment: release
     permissions:

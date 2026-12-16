@@ -19,6 +19,7 @@ Contents:
   - [The chain](#the-chain)
   - [What each run state means](#what-each-run-state-means)
   - [The gate](#the-gate)
+  - [The pipeline does not touch a published release](#the-pipeline-does-not-touch-a-published-release)
   - [The version bump is the only trigger](#the-version-bump-is-the-only-trigger)
   - [What the matrix builds](#what-the-matrix-builds)
 
@@ -206,6 +207,7 @@ up often. None of the first three is a failure.
 | Release: `Resolved release tag: v0.1.0` | A tag was found and the release is starting. | Wait, then approve the gate. |
 | Release: `publish` sitting in **waiting** | The draft is written and the binaries are built. This is the approval gate, and it is the only place a human is required. | **Approve and deploy** on the run page. |
 | The release page shows a draft | The gate has not been passed. Nothing is published. | Approve it, or edit the release by hand. |
+| Release: `v0.1.0 is already published; nothing to do` | The release for that tag is already out — a tag that was moved by hand, or a release published by hand. The pipeline stops there on purpose. | Nothing. Refresh the release by hand if it needs it. |
 
 ### The gate
 
@@ -234,6 +236,24 @@ The scopes requested are invalid: deployments. (invalid_scope)
 
 `gh auth refresh` can only add scopes the gh OAuth App is registered for, and
 `deployments` is not one of them. The UI path is one click and it works.
+
+### The pipeline does not touch a published release
+
+A release that is already published is left alone. The workflow asks
+whether the release for the tag is a draft, and if it is not, it stops
+there, says so, and skips every job after it.
+
+That check is there because of what a moved tag does. The pipeline
+resolves the release from the commit Auto Tag tagged — but a tag moved
+by hand points at a commit the pipeline never tagged, and the next run
+finds it there. Without the check, that run would edit the published
+release back into a draft: off the download page, with the notes a
+maintainer written replaced by the changelog's.
+
+So moving a tag is something to do with the release in hand. After the
+move, the release's assets and its notes have to be brought back in
+line with the tree the tag now points at, and the pipeline will leave
+the release alone while they are.
 
 ### The version bump is the only trigger
 
