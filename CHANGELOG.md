@@ -6,8 +6,30 @@ versions follow [semantic versioning](https://semver.org/).
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-15
+
+The first release: the whole of it, in one go.
+
 ### Added
 
+- A Microsoft Teams client in the terminal: sign in with your own Azure
+  AD application, then a chat list, the messages in each chat,
+  presence, and calls — create, answer, mute, unmute and hang up.
+- Teams and channels beside the chats: read the threads, start one,
+  reply in one.
+- The interface: bubbles with rounded corners and tints, rich text with
+  quotes, lists, code, links and `@mentions`, quoted replies,
+  reactions, files, edits, pins, unread counts, a `NEW` rule, day
+  rules, and a picture of the message.
+- Six themes — boomslang, synthwave, aurora, ember, daylight and mono
+  — and a motion setting that turns the transitions down or off.
+- A fuzzy chat search that matches names and members, and a people
+  picker for the `@mention` that goes out as a real mention.
+- A local cache, so the interface opens with the chats and messages it
+  had, and switching chats does not wait for the network.
+- `boomslang demo`, a made-up workspace that needs no account and no
+  network.
+- The checks that run before every push, and a secret scan in CI.
 - Files can be attached to a message. `^O` (or `/attach`) opens a
   browser of the files on this machine: the folders and the files
   beside the cursor, a filter that narrows them as you type, and
@@ -192,28 +214,3 @@ versions follow [semantic versioning](https://semver.org/).
   least worth the quota — it paints the dots beside the names, and
   nobody reads them in a window they are not looking at. Coming back to
   the window fetches them again.
-
-## 0.1.0
-
-The first release.
-
-### Added
-
-- A Microsoft Teams client in the terminal: sign in with your own Azure
-  AD application, then a chat list, the messages in each chat,
-  presence, and calls — create, answer, mute, unmute and hang up.
-- Teams and channels beside the chats: read the threads, start one,
-  reply in one.
-- The interface: bubbles with rounded corners and tints, rich text with
-  quotes, lists, code, links and `@mentions`, quoted replies,
-  reactions, files, edits, pins, unread counts, a `NEW` rule, day
-  rules, and a picture of the message.
-- Six themes — boomslang, synthwave, aurora, ember, daylight and mono
-  — and a motion setting that turns the transitions down or off.
-- A fuzzy chat search that matches names and members, and a people
-  picker for the `@mention` that goes out as a real mention.
-- A local cache, so the interface opens with the chats and messages it
-  had, and switching chats does not wait for the network.
-- `boomslang demo`, a made-up workspace that needs no account and no
-  network.
-- The checks that run before every push, and a secret scan in CI.

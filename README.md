@@ -95,7 +95,7 @@ and call signalling — in the terminal.
   back when someone writes in it, and a search with `f` still finds it, where
   `x` shows it again. `X` (or `/leave`) leaves a group chat, after asking.
   Leaving needs a permission the default sign-in leaves out — see
-  [Optional permissions](#optional-permissions).
+  [the permissions boomslang needs](#the-permissions-boomslang-needs).
   A chat pinned in Teams cannot be hidden: Graph refuses until it is
   unpinned there, and says so rather than failing quietly.
 - **Channels.** Each team you're in gets a heading under your chats, with
@@ -105,7 +105,7 @@ and call signalling — in the terminal.
   reply to it; `Esc` lets go, and what you write starts a new thread.
   Search finds channels by name or team. Reading a channel needs a
   permission that takes an administrator's consent — see
-  [Optional permissions](#optional-permissions).
+  [the permissions boomslang needs](#the-permissions-boomslang-needs).
 - **Pictures.** A picture pasted into a chat is drawn in the message, small
   but true to its colours, two pixels to a cell. It comes down in the
   background, so the conversation keeps moving while it does. Under it
@@ -184,6 +184,11 @@ checkout instead:
 cargo install --path . --locked
 ```
 
+A Linux binary is attached to the
+[releases](https://github.com/greysquirr3l/boomslang/releases), for the
+people who would rather not build it; the other platforms are built from
+the source above.
+
 ## Register your Azure AD application
 
 boomslang signs in with **your own** app registration, not one shipped by
@@ -202,6 +207,13 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    picks, and the directory ignores the port for a loopback address — but
    the address itself has to be registered. This is what the browser
    sign-in redirects back to.
+
+   The call paths are the one thing a public client cannot do: they mint
+   their own token with the client-credentials grant, and a public client
+   has no secret to grant it with. If you want to place a call, register
+   the application as a **web** application with a client secret as well,
+   and put the secret in the config file — see
+   [Calls, honestly](#calls-honestly).
 3. **API permissions → Add a permission → Microsoft Graph**, and add
    what the tables below name: the delegated ones under "Delegated
    permissions", the application ones under "Application permissions",
@@ -259,8 +271,11 @@ Microsoft. That keeps your tenant's consent screen naming your application.
    Without it, the feature says which permission is missing.
 
    Setting your own presence and your status message needs
-   `Presence.ReadWrite`, which is in the first table: a person can
-   consent to it for themselves.
+   `Presence.ReadWrite`. It is in the first table — a person can consent
+   to it for themselves, no administrator needed — but it is not in the
+   code's default scope list either, because it is only wanted by that
+   feature: add it to `scopes` and sign in again, and the picker at the
+   top of the window can put a presence and a status message to Teams.
 
    You can also leave this step out entirely. A permission that is not
    pre-registered is asked for on the consent screen the first time
@@ -459,7 +474,7 @@ boomslang people <query>                      # find the people who match
 boomslang search <query>                      # find the messages that match
 boomslang files <chat-id> <message-id>         # the files a message carries
 boomslang download <chat-id> <message-id> [dir] # fetch those files
-boomslang upload <chat-id> <file>…            # put a file in a chat
+boomslang upload <chat-id> <file>…            # put files in a chat
 boomslang calendar [--days N]                 # the meetings of the next few days
 boomslang react <chat-id> <message-id> "👍"    # react to a message
 boomslang unreact <chat-id> <message-id> "👍"  # take the reaction back
@@ -610,15 +625,23 @@ src/
   lib.rs         the library half: the client itself
   config.rs      config file, scopes, session path
   auth/          the token layer (see above)
-  api/           Graph client: chats, presence, calls
+  api/           Graph client: chats, channels, files, presence, calls
   teams/         the client façade — the token clients and the API surface
   cache.rs       the local copy of chats and messages
   notify.rs      notifications: the desktop's daemon, or the terminal
+  mentions.rs    the people a message names, and the HTML they go out in
+  pins.rs        the chats pinned to the top of the list
+  images.rs      the pictures in a message, made small enough to draw
   tui/
-    app.rs       state: selection, scroll, unread, toasts, outbox
+    app.rs       state: selection, scroll, unread, toasts, outbox, attachments
     ui.rs        the frame: header, panes, status bar, modals
     messages.rs  a Teams conversation as cornichon bubbles
     sidebar.rs   the chat cards and search
+    files.rs     the browser that picks the files to attach to a message
+    fuzzy.rs     the matching the chat search and the file filter use
+    mentions.rs  the picker that turns `@` into a mention
+    reactions.rs the picker that chooses a reaction for a message
+    status.rs    the picker that sets your own presence and status message
     theme.rs     boomslang's palettes, from cornichon's
     fx.rs        presence and chat-list times
     demo.rs      the made-up workspace behind `boomslang demo`
