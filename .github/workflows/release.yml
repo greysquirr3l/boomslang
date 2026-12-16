@@ -1,0 +1,327 @@
+name: Release
+
+# The binary on a download page. The release sits behind the `release`
+# environment, which carries required reviewers, so a green CI run cannot
+# publish a release unattended.
+#
+# The gate is load-bearing. `environment: release` with empty protection
+# rules is NOT a gate: it is a label. If the rules are ever cleared, this
+# workflow publishes on a green run and a timer. Re-check them before
+# trusting a green run:
+#
+#   gh api repos/greysquirr3l/boomslang/environments/release \
+#     --jq '.protection_rules'
+#
+# A tag becomes a release through the `workflow_run` trigger on "Auto Tag".
+# A manual dispatch names its own tag; see the `on:` block.
+on:
+  # A tag becomes a release through "Auto Tag", not through a push to a tag
+  # ref: auto-tag.yml is what decides that a commit has earned one, and this
+  # consumes that decision rather than racing it.
+  workflow_run:
+    workflows: ['Auto Tag']
+    types: [completed]
+  # Manual re-run for a tag the trigger missed. `resolve-tag` resolves the tag
+  # from the dispatch input instead of the `workflow_run` payload, so this path
+  # is self-contained rather than depending on the event that triggered it.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release, e.g. v0.2.0'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # The tag is not available as an input on `workflow_run` — there is no
+  # `github.ref` pointing at it. It is derived from the commit the triggering
+  # run reported, which works regardless of what caused the run, rather than
+  # assuming a push-to-tag event shape.
+  resolve-tag:
+    name: resolve tag
+    # Only a successful `workflow_run` may trigger this. A failed Auto Tag run
+    # means no tag was created, and nothing may be published for a tag that was
+    # never minted. The dispatch path is gated separately, below.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      # The tag is derived from the event rather than assumed from `github.ref`:
+      # a `workflow_run` carries no ref pointing at the tag, so the commit it
+      # reported is the only place the tag can be read from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha || '' }}
+      - name: Find tag
+        id: resolve
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "${REQUESTED_TAG}" ]; then
+            # A dispatch names its tag, so trust the input but check it is a
+            # real ref: a typo should fail here rather than publish `HEAD`.
+            if ! git rev-parse --verify --quiet "refs/tags/${REQUESTED_TAG}" > /dev/null; then
+              echo "::error::no such tag: ${REQUESTED_TAG}"
+              exit 1
+            fi
+            tag="${REQUESTED_TAG}"
+          else
+            if [ -z "${HEAD_SHA}" ]; then
+              echo "::error::no head sha and no requested tag; nothing to release"
+              exit 1
+            fi
+            tag="$(git tag --points-at "${HEAD_SHA}" --sort=-creatordate | head -n 1)"
+            if [ -z "${tag}" ]; then
+              # Auto Tag succeeds without tagging when the version already has
+              # a tag on an earlier commit. That is the common case, not a
+              # failure: most green pushes to main are not releases. Report it
+              # and let every downstream job skip.
+              echo "No tag points at ${HEAD_SHA}; nothing to release."
+              echo "::notice title=No release for this push::Expected. The version already has a tag on an earlier commit, so Auto Tag deliberately tagged nothing and this run has nothing to publish. To cut a release, bump the version in Cargo.toml and merge."
+              {
+                echo "## No release for this push — expected"
+                echo
+                echo "No tag points at \`${HEAD_SHA}\`. This run is **green and correct**:"
+                echo "there is nothing to publish."
+                echo
+                echo "Auto Tag creates \`v<version>\` only when that tag does not"
+                echo "already exist. Most green pushes to \`main\` are not releases, so"
+                echo "the common case is a green push that tags nothing."
+                echo
+                echo "**To cut a release:** bump \`version\` in \`Cargo.toml\` and"
+                echo "merge. That is the only trigger — re-tagging will not produce"
+                echo "one, and re-running this workflow will not either."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              echo "tag=" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          fi
+          echo "Resolved release tag: ${tag}"
+          {
+            echo "## Releasing ${tag}"
+            echo
+            echo "Tag \`${tag}\` resolves to \`${HEAD_SHA}\`."
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+  # The release is created as a draft, before anything is built. The draft is
+  # what the binaries upload to and what the gated job publishes; a release
+  # that exists only as a draft is not on anybody's download page.
+  draft:
+    name: draft the release
+    needs: resolve-tag
+    if: needs.resolve-tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      # Creating the release and attaching assets is a write to `contents`; the
+      # workflow-wide default is read-only.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The notes come out of the tree at the tag, not out of the tip of
+          # `main`: a release says what that tag contains.
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+      - name: Write the release notes
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          # The notes are the changelog section for this version, taken from the
+          # tree at the tag. A hand-written section is a reviewed one; a
+          # template would be a pull-request description pasted into a
+          # release.
+          awk -v v="${version}" '
+            $0 ~ "^## \\[" v "\\]" { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::warning::no changelog section for ${version}; the release gets a bare note"
+            {
+              echo "boomslang ${version}."
+              echo
+              echo "See the [changelog](https://github.com/greysquirr3l/boomslang/blob/${TAG}/CHANGELOG.md)."
+            } > notes.md
+          fi
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Idempotent: a re-run must not fail on a release that is already
+          # there. The draft is edited rather than recreated, so the notes of
+          # a later fix land on the same release.
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            echo "::notice::${TAG} already exists; updating its notes"
+            gh release edit "${TAG}" --notes-file notes.md --title "boomslang ${TAG}" --draft
+            exit 0
+          fi
+          gh release create "${TAG}" \
+            --draft \
+            --title "boomslang ${TAG}" \
+            --notes-file notes.md \
+            --target "${TAG}"
+
+  # A release is a binary on a download page. The matrix builds the client
+  # for the systems a person actually runs it on.
+  #
+  # The `targets` list mirrors what CI can build, and each target is built
+  # with the toolchain the project pins rather than a floating one.
+  binaries:
+    name: binaries (${{ matrix.label }})
+    needs: [resolve-tag, draft]
+    if: needs.resolve-tag.outputs.tag != ''
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            label: linux-x86_64
+            binary: boomslang
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            label: linux-aarch64
+            binary: boomslang
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            label: macos-aarch64
+            binary: boomslang
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            label: macos-x86_64
+            binary: boomslang
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            label: windows-x86_64
+            binary: boomslang.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The interface is built on cornichon, which is taken from a checkout
+      # beside this one until a cornichon release carries the toolkit. The
+      # checkout lands beside this one, where the path dependency looks for
+      # it.
+      - name: Fetch cornichon
+        env:
+          CORNICHON_COMMIT: 04697d41c2301be8d053218bbe1e5cc53644479a
+        run: |
+          set -euo pipefail
+          git clone --quiet https://github.com/greysquirr3l/cornichon.git ../cornichon
+          git -C ../cornichon checkout --quiet "${CORNICHON_COMMIT}"
+
+      - name: Install the target
+        run: rustup target add ${{ matrix.target }}
+
+      # The aarch64 linux target is cross-compiled: the runner is x86_64 and
+      # the linker has to be told.
+      - name: Install a C compiler for the cross target
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+
+      - name: Build the release binary
+        # Bash on every OS: the default shell on Windows is PowerShell, which
+        # cannot parse `set -euo pipefail`.
+        shell: bash
+        # `--locked` is the gate against a Cargo.lock drift CI never saw.
+        run: |
+          set -euo pipefail
+          cargo build \
+            --release \
+            --locked \
+            --target "${{ matrix.target }}" \
+            --bin boomslang
+
+      - name: Package the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cd "target/${{ matrix.target }}/release"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            7z a "../../../dist/boomslang-${{ matrix.label }}.zip" "${{ matrix.binary }}"
+          else
+            tar -czf "../../../dist/boomslang-${{ matrix.label }}.tar.gz" "${{ matrix.binary }}"
+          fi
+
+      - name: Upload to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The draft was created before the matrix started, so the upload
+          # always has a release to attach to. `--clobber` makes a re-run
+          # replace the archive rather than fail on the name.
+          gh release upload "${TAG}" dist/* --clobber
+
+  # The gate. This job waits for a human: the `release` environment carries
+  # required reviewers, and until one of them approves, the release stays a
+  # draft and nobody's download page changes.
+  publish:
+    name: publish
+    needs: [resolve-tag, draft, binaries]
+    if: needs.resolve-tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checksum the assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "${TAG}" --dir dist --pattern '*' --clobber
+          cd dist
+          # Every asset but the checksum file itself. A re-run downloads the
+          # previous checksum file along with the archives, and a checksum
+          # of a checksum is noise.
+          find . -maxdepth 1 -type f ! -name '*checksums.txt' -printf '%f\0' \
+            | sort -z \
+            | xargs -0 -r sha256sum > "boomslang-${TAG}-checksums.txt"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" "dist/boomslang-${TAG}-checksums.txt" --clobber
+          gh release edit "${TAG}" --draft=false
+          url="$(gh release view "${TAG}" --json url --jq .url)"
+          echo "Published ${TAG}: ${url}"
+          {
+            echo "## Published ${TAG}"
+            echo
+            echo "The release is live: ${url}"
+          } >> "${GITHUB_STEP_SUMMARY}"
