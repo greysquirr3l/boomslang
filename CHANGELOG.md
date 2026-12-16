@@ -6,25 +6,11 @@ versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
-
-- A gated release pipeline. A green build on `main` tags the version, the
-  release is drafted, the binaries for Linux, macOS and Windows are built
-  and uploaded to the draft, and one approval from a required reviewer
-  publishes it. Nothing reaches a download page on an unattended run.
-
-### Fixed
-
-- The client builds on Windows again. The desktop notification path was
-  gated as "not macOS" where it meant "Linux", and the D-Bus call it
-  makes is not there on Windows, so the crate did not compile for
-  Windows at all. The terminal is the way out there, as it already was
-  on macOS.
-
 ## [0.1.0] - 2026-12-15
 
-The first release: the whole of it, in one go. A Linux binary is
-attached to the release; the other platforms build from the source.
+The first release: the whole of it, in one go. Binaries for Linux,
+macOS and Windows are attached to the release; the rest builds from
+the source.
 
 ### Added
 
@@ -163,6 +149,11 @@ attached to the release; the other platforms build from the source.
   Files\", and Graph says where each one lives. The attachment is a
   link: a click on it opens the file in a browser, where the person's
   own session is what signs them in.
+- A release pipeline, and the platforms it builds for. A green build on
+  `main` tags the version, the release is drafted, the binaries for
+  Linux, macOS and Windows are built and uploaded to the draft, and one
+  approval from a required reviewer publishes it. Nothing reaches a
+  download page on an unattended run.
 
 ### Removed
 
@@ -203,10 +194,10 @@ attached to the release; the other platforms build from the source.
   when it says nothing. Nothing is asked of the service during the wait,
   and the status bar counts down to the moment it can be asked again.
 - The desktop daemon is asked only where there is one. The crate that
-  speaks to it offers the call on Unix but not on macOS, so the tree
-  did not build there. macOS has no freedesktop daemon to ask, so the
-  daemon path is compiled out of it and the terminal is the way out —
-  which is what the fallback already did when the daemon refused.
+  speaks to it offers the call on Linux alone, so the tree did not build
+  on macOS or on Windows. Neither has a freedesktop daemon to ask, so
+  the daemon path is compiled out of both and the terminal is the way
+  out — which is what the fallback already did when the daemon refused.
 
 ### Changed
 
