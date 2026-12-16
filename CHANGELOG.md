@@ -4,11 +4,12 @@ Every change worth knowing about is written here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## [Unreleased]
 
-## 0.1.0 - 2026-12-15
+## [0.1.0] - 2026-12-15
 
-The first release: the whole of it, in one go.
+The first release: the whole of it, in one go. A Linux binary is
+attached to the release; the other platforms build from the source.
 
 ### Added
 
@@ -214,3 +215,6 @@ The first release: the whole of it, in one go.
   least worth the quota — it paints the dots beside the names, and
   nobody reads them in a window they are not looking at. Coming back to
   the window fetches them again.
+
+[Unreleased]: https://github.com/greysquirr3l/boomslang/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/greysquirr3l/boomslang/releases/tag/v0.1.0
