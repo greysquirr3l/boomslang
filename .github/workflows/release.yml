@@ -227,12 +227,17 @@ jobs:
       - name: Fetch cornichon
         env:
           CORNICHON_COMMIT: 04697d41c2301be8d053218bbe1e5cc53644479a
+        # Bash on every OS: the default shell on a Windows runner is
+        # PowerShell, which has no `set -euo pipefail` and would stop this
+        # step on its first line.
+        shell: bash
         run: |
           set -euo pipefail
           git clone --quiet https://github.com/greysquirr3l/cornichon.git ../cornichon
           git -C ../cornichon checkout --quiet "${CORNICHON_COMMIT}"
 
       - name: Install the target
+        shell: bash
         run: rustup target add ${{ matrix.target }}
 
       # The aarch64 linux target is cross-compiled: the runner is x86_64 and
