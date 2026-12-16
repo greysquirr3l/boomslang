@@ -6,6 +6,10 @@ rust-version = "1.100.1"
 description = "A terminal UI Microsoft Teams client"
 license = "MIT"
 readme = "README.md"
+# The name belongs to another crate on crates.io, and this is an
+# application rather than a library — it is not something anyone
+# installs with `cargo add`.
+publish = false
 repository = "https://github.com/greysquirr3l/boomslang"
 keywords = ["teams", "tui", "ratatui", "microsoft-graph", "chat"]
 categories = ["command-line-utilities"]
