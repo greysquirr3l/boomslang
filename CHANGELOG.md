@@ -6,6 +6,13 @@ versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A gated release pipeline. A green build on `main` tags the version, the
+  release is drafted, the binaries for Linux, macOS and Windows are built
+  and uploaded to the draft, and one approval from a required reviewer
+  publishes it. Nothing reaches a download page on an unattended run.
+
 ## [0.1.0] - 2026-12-15
 
 The first release: the whole of it, in one go. A Linux binary is

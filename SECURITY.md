@@ -108,3 +108,8 @@ cannot be sent without it. It is a permission over your own files.
 - gitleaks scans every push and pull request for committed secrets.
 - The pre-push hook runs the tests, the doctests, clippy and gitleaks
   before anything leaves the machine.
+- `main` is protected: a pull request needs one approving review and
+  both CI checks, and a release waits for a person to approve it before
+  anything is published. The rules, and the chain a release goes
+  through, are in [the repository operations
+  document](docs/dev/repo-operations.md).
