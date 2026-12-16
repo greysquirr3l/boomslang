@@ -260,7 +260,7 @@ The release builds five binaries: `linux-x86_64`, `linux-aarch64`,
 `macos-aarch64`, `macos-x86_64` and `windows-x86_64`, as `tar.gz`
 archives and a `zip`, with a `sha256sum` file beside them.
 
-Two things about that are worth knowing before the first release runs.
+Four things about that are worth knowing before the first release runs.
 
 **The interface comes from a checkout beside the tree.** The client is built
 on [cornichon](https://github.com/greysquirr3l/cornichon), which is a path
