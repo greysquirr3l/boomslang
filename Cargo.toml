@@ -48,7 +48,8 @@ url = "2.5.4"
 # already here.
 #
 # The daemon is the freedesktop one, and the crate offers the call only
-# where there is a freedesktop desktop to ask. macOS has no such
-# daemon: the terminal is the way out there.
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+# where there is a freedesktop desktop to ask. That is Linux: macOS has
+# no such daemon, and neither has Windows, so there the terminal is the
+# way out.
+[target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = { version = "4.19.0", default-features = false, features = ["z-with-tokio"] }

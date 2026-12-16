@@ -34,18 +34,18 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
 // The daemon path is the only one that waits, and it is a Linux thing.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use base64::Engine as _;
 
 /// The name the daemon shows the notification under.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const APP_NAME: &str = "boomslang";
 
 /// How long the daemon has to answer before the notification is given
 /// up on. A daemon that hangs must not hang the interface with it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const DESKTOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How many words of a title or a body are kept. Enough to say who
@@ -391,7 +391,7 @@ fn wrap(sequence: &str, multiplexer: Multiplexer) -> String {
 /// The daemon is the freedesktop one, so GNOME, KDE Plasma, XFCE,
 /// Cinnamon, MATE and the daemons that window managers use all answer
 /// to the same call. True when it took the notification.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn desktop_notification(title: &str, body: &str) -> bool {
     let mut note = notify_rust::Notification::new();
     note.appname(APP_NAME)
@@ -406,13 +406,14 @@ fn desktop_notification(title: &str, body: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// There is no freedesktop daemon on macOS.
+/// There is no freedesktop daemon outside Linux.
 ///
-/// The call the crate offers there is the preview one, behind a feature
-/// of its own, and the daemon it would ask is not the one this speaks
-/// to. So there is nothing to ask, and the terminal — which the caller
-/// falls back to when the daemon refuses — is the way out.
-#[cfg(target_os = "macos")]
+/// On macOS the crate offers a preview call, behind a feature of its
+/// own, and the daemon it would ask is not the one this speaks to.
+/// Windows has no session bus to ask either. So there is nothing to
+/// ask, and the terminal — which the caller falls back to when the
+/// daemon refuses — is the way out.
+#[cfg(not(target_os = "linux"))]
 fn desktop_notification(_title: &str, _body: &str) -> bool {
     false
 }
@@ -427,7 +428,7 @@ fn desktop_notification(_title: &str, _body: &str) -> bool {
 /// Nothing comes back when there is no runtime to wait in, or when
 /// there is only one thread: a current-thread runtime has nowhere to
 /// hand the other work off to, and blocking it would deadlock.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn block_on<F: std::future::Future>(future: F) -> Option<F::Output> {
     let handle = tokio::runtime::Handle::try_current().ok()?;
     if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {

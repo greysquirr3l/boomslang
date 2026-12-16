@@ -13,6 +13,14 @@ versions follow [semantic versioning](https://semver.org/).
   and uploaded to the draft, and one approval from a required reviewer
   publishes it. Nothing reaches a download page on an unattended run.
 
+### Fixed
+
+- The client builds on Windows again. The desktop notification path was
+  gated as "not macOS" where it meant "Linux", and the D-Bus call it
+  makes is not there on Windows, so the crate did not compile for
+  Windows at all. The terminal is the way out there, as it already was
+  on macOS.
+
 ## [0.1.0] - 2026-12-15
 
 The first release: the whole of it, in one go. A Linux binary is
