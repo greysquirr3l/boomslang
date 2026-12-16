@@ -190,6 +190,10 @@ The release is created as a **draft** before anything is built. A draft is on
 nobody's download page, so the binaries have somewhere to go, and the thing
 that publishes it is a job that waits for a human.
 
+The notes are the changelog section for that version, taken out of the tree
+at the tag rather than out of the tip of `main`: a release says what that
+tag contains.
+
 ### What each run state means
 
 Most green pushes to `main` are **not** releases, so the states below come
@@ -273,6 +277,12 @@ git -C ../cornichon checkout --quiet 04697d41c2301be8d053218bbe1e5cc53644479a
 That commit is pinned on purpose. A moving reference would make the release
 binary depend on the day it was built.
 
+**Every step says which shell it wants.** The default shell on a Windows
+runner is PowerShell, which reads `set -euo pipefail` as a variable
+assignment and stops the step on its first line. The first run of the
+Windows job died on the cornichon clone for exactly that reason, before it
+had built anything.
+
 **The matrix releases targets CI does not exercise.** CI runs on
 `ubuntu-latest` alone, so the macOS and Windows binaries — and the
 cross-compiled aarch64 one — are built for the first time in the release
@@ -280,3 +290,10 @@ workflow, on the platform that builds them. That is the trade for shipping
 downloads for the platforms people actually run this on. The honest way to
 close the gap is to widen the CI matrix, and that is a change to CI, not to
 the release.
+
+**The Windows binary found a bug.** The crate had never been built for
+Windows before, and it did not compile: the desktop notification path was
+gated as "not macOS" where it meant "Linux", and the D-Bus call it makes
+does not exist there. The gate is fixed, and the terminal is the way out on
+Windows, as it already was on macOS. A matrix that builds one platform
+never finds that kind of thing.
