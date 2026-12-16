@@ -170,11 +170,14 @@ jobs:
             gh release edit "${TAG}" --notes-file notes.md --title "boomslang ${TAG}" --draft
             exit 0
           fi
+          # No `--target`: the tag already exists, so the release attaches
+          # to it. The field is `target_commitish`, which the API validates
+          # as a branch or a commit SHA and refuses as a tag name with a
+          # 422 — and it is only used to create a tag that is not there.
           gh release create "${TAG}" \
             --draft \
             --title "boomslang ${TAG}" \
-            --notes-file notes.md \
-            --target "${TAG}"
+            --notes-file notes.md
 
   # A release is a binary on a download page. The matrix builds the client
   # for the systems a person actually runs it on.
