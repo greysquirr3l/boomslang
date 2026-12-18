@@ -63,6 +63,35 @@ impl Thumb {
             .and_then(|slice| slice.try_into().ok())
             .unwrap_or([0, 0, 0, 0])
     }
+    /// The average colour of the pixels in `x_from..x_to` by
+    /// `y_from..y_to`, as red, green, blue and alpha.
+    ///
+    /// Colours are weighted by how opaque each pixel is, so a clear
+    /// pixel does not drag the colour of its neighbours towards black.
+    pub fn average(&self, x_from: usize, x_to: usize, y_from: usize, y_to: usize) -> [u8; 4] {
+        let (mut r, mut g, mut b, mut a, mut count) = (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+        for y in y_from..y_to.max(y_from + 1) {
+            for x in x_from..x_to.max(x_from + 1) {
+                let [pr, pg, pb, pa] = self.pixel(x, y);
+                let weight = u64::from(pa);
+                r += u64::from(pr) * weight;
+                g += u64::from(pg) * weight;
+                b += u64::from(pb) * weight;
+                a += weight;
+                count += 1;
+            }
+        }
+        if count == 0 || a == 0 {
+            return [0, 0, 0, 0];
+        }
+        let channel = |sum: u64| u8::try_from(sum / a).unwrap_or(u8::MAX);
+        [
+            channel(r),
+            channel(g),
+            channel(b),
+            u8::try_from(a / count).unwrap_or(u8::MAX),
+        ]
+    }
 }
 
 /// Read a picture and shrink it to something a message can carry.
@@ -124,19 +153,31 @@ pub fn rows_for(thumb: &Thumb, cols: usize) -> usize {
 
 /// A picture drawn on a grid of cells: each cell holds the two pixels
 /// it covers, the upper one first.
+///
+/// Each of those is the average of the region of the picture its half
+/// of the cell stands over, not a single pixel picked out of it, so a
+/// picture shrunk to a few dozen cells is a blend of the whole and not
+/// a sprinkling of its sharpest points.
 pub fn cells(thumb: &Thumb, cols: usize, rows: usize) -> Vec<Vec<([u8; 4], [u8; 4])>> {
     let cols = cols.max(1);
     let rows = rows.max(1);
+    let halves = rows * 2;
+    let span = |index: usize, parts: usize, size: usize| {
+        let start = index * size / parts;
+        let end = ((index + 1) * size / parts).max(start + 1);
+        (start, end)
+    };
     (0..rows)
         .map(|row| {
-            let top = row * thumb.height() / rows;
-            let bottom = ((row + 1) * thumb.height() / rows)
-                .saturating_sub(1)
-                .max(top);
+            let (top_from, top_to) = span(row * 2, halves, thumb.height());
+            let (bottom_from, bottom_to) = span(row * 2 + 1, halves, thumb.height());
             (0..cols)
                 .map(|col| {
-                    let x = col * thumb.width() / cols;
-                    (thumb.pixel(x, top), thumb.pixel(x, bottom))
+                    let (from, to) = span(col, cols, thumb.width());
+                    (
+                        thumb.average(from, to, top_from, top_to),
+                        thumb.average(from, to, bottom_from, bottom_to),
+                    )
                 })
                 .collect()
         })
@@ -228,7 +269,8 @@ impl Cache {
     /// Keep a picture, dropping the oldest when there are too many.
     pub fn put(&mut self, url: &str, thumb: Thumb, link: Option<String>) {
         self.pictures.retain(|(key, _)| key != url);
-        self.pictures.push((url.to_string(), Picture { thumb, link }));
+        self.pictures
+            .push((url.to_string(), Picture { thumb, link }));
         while self.pictures.len() > MAX_PICTURES {
             self.pictures.remove(0);
         }
@@ -283,21 +325,55 @@ mod tests {
     }
 
     #[test]
-    fn cells_hold_two_pixels_each() {
+    fn cells_hold_the_average_of_what_they_cover() {
         const EMPTY: ([u8; 4], [u8; 4]) = ([0; 4], [0; 4]);
         static EMPTY_ROW: Vec<([u8; 4], [u8; 4])> = Vec::new();
-        let picture = thumb(4, 2);
-        let grid = cells(&picture, 2, 1);
-        assert_eq!(grid.len(), 1);
+        // Left column black, right column white; top row and bottom
+        // row alike.
+        let mut pixels = Vec::new();
+        for _ in 0..2 {
+            pixels.extend_from_slice(&[0, 0, 0, 255, 255, 255, 255, 255]);
+        }
+        let picture = Thumb {
+            width: 2,
+            height: 2,
+            pixels,
+        };
+        let grid = cells(&picture, 1, 1);
         let row = grid.first().unwrap_or(&EMPTY_ROW);
-        assert_eq!(row.len(), 2);
-        let first = row.first().unwrap_or(&EMPTY);
-        let second = row.get(1).unwrap_or(&EMPTY);
-        // The first cell covers the left half, top to bottom.
-        assert_eq!(first.0, picture.pixel(0, 0));
-        assert_eq!(first.1, picture.pixel(0, 1));
-        // The second covers the right half.
-        assert_eq!(second.0, picture.pixel(2, 0));
+        let cell = row.first().unwrap_or(&EMPTY);
+        // One cell over both columns is the grey between them.
+        assert_eq!(cell.0, [127, 127, 127, 255]);
+        assert_eq!(cell.1, [127, 127, 127, 255]);
+        // Two cells each keep their own column.
+        let grid = cells(&picture, 2, 1);
+        let row = grid.first().unwrap_or(&EMPTY_ROW);
+        assert_eq!(row.first().unwrap_or(&EMPTY).0, [0, 0, 0, 255]);
+        assert_eq!(row.get(1).unwrap_or(&EMPTY).1, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn clear_pixels_do_not_darken_their_neighbours() {
+        // One red pixel beside one fully clear black one.
+        let picture = Thumb {
+            width: 2,
+            height: 1,
+            pixels: vec![200, 0, 0, 255, 0, 0, 0, 0],
+        };
+        assert_eq!(picture.average(0, 2, 0, 1), [200, 0, 0, 127]);
+    }
+
+    #[test]
+    fn a_grid_larger_than_the_picture_still_fills() {
+        let picture = Thumb::solid(2, 2, [10, 20, 30, 255]);
+        let grid = cells(&picture, 6, 5);
+        assert_eq!(grid.len(), 5);
+        assert!(grid.iter().all(|row| row.len() == 6));
+        assert!(
+            grid.iter()
+                .flatten()
+                .all(|cell| cell.0 == [10, 20, 30, 255] && cell.1 == [10, 20, 30, 255])
+        );
     }
 
     #[test]
