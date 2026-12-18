@@ -171,12 +171,19 @@ impl GraphClient {
         let (code, message) = match serde_json::from_str::<GraphErrorEnvelope>(&body) {
             Ok(env) => (env.error.code, env.error.message),
             Err(_) => (
-                status.canonical_reason().unwrap_or("HTTP error").to_string(),
+                status
+                    .canonical_reason()
+                    .unwrap_or("HTTP error")
+                    .to_string(),
                 body.chars().take(400).collect(),
             ),
         };
         Err(Error::Api {
-            code: if code.is_empty() { "unknown".into() } else { code },
+            code: if code.is_empty() {
+                "unknown".into()
+            } else {
+                code
+            },
             message,
             status: status.as_u16(),
         })
@@ -404,9 +411,7 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
         .parse_timestamp(value)
         .ok()?;
     // A moment already past means we may go now.
-    Some(
-        Duration::try_from(at - jiff::Timestamp::now()).unwrap_or(Duration::ZERO),
-    )
+    Some(Duration::try_from(at - jiff::Timestamp::now()).unwrap_or(Duration::ZERO))
 }
 
 impl std::fmt::Debug for GraphClient {

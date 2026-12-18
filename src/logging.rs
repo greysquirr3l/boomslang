@@ -14,8 +14,8 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 
 use crate::config::{Config, restrict_permissions};
 use crate::error::{Error, Result};
@@ -38,7 +38,12 @@ pub fn init(config: &Config) -> Result<()> {
         .create(true)
         .append(true)
         .open(&path)
-        .map_err(|err| Error::Io(io::Error::new(err.kind(), format!("{}: {err}", path.display()))))?;
+        .map_err(|err| {
+            Error::Io(io::Error::new(
+                err.kind(),
+                format!("{}: {err}", path.display()),
+            ))
+        })?;
     // The log sits beside the session, and is kept to the owner too.
     restrict_permissions(&path)?;
     let filter = filter(config);

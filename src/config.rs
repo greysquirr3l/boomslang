@@ -341,8 +341,7 @@ impl Config {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .map(|path| path.join("boomslang"));
-        let dot_config = dirs::home_dir()
-            .map(|home| home.join(".config").join("boomslang"));
+        let dot_config = dirs::home_dir().map(|home| home.join(".config").join("boomslang"));
 
         candidate_dirs(native, xdg, dot_config)
     }
@@ -362,9 +361,9 @@ impl Config {
 
     /// Where this config lives.
     pub fn config_path(&self) -> Result<PathBuf> {
-        self.path.as_ref().map_or_else(Self::default_path, |path| {
-            Ok(path.clone())
-        })
+        self.path
+            .as_ref()
+            .map_or_else(Self::default_path, |path| Ok(path.clone()))
     }
 
     /// The session file, beside the config file.
@@ -480,12 +479,15 @@ mod tests {
     #[test]
     fn the_authority_follows_the_tenant() {
         let config = Config::default();
-        assert_eq!(config.authority(), "https://login.microsoftonline.com/common");
+        assert_eq!(
+            config.authority(),
+            "https://login.microsoftonline.com/common"
+        );
     }
 
     #[test]
-    fn a_config_survives_a_toml_round_trip(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_config_survives_a_toml_round_trip() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
         let config = Config::default();
         let raw = toml::to_string_pretty(&config)?;
         let parsed: Config = toml::from_str(&raw)?;
@@ -496,12 +498,9 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_path_is_honoured(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!(
-            "boomslang-config-test-{}",
-            std::process::id()
-        ));
+    fn an_explicit_path_is_honoured() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir =
+            std::env::temp_dir().join(format!("boomslang-config-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("custom.toml");
 
@@ -517,8 +516,8 @@ mod tests {
     }
 
     #[test]
-    fn a_client_secret_survives_a_toml_round_trip(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_client_secret_survives_a_toml_round_trip()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut config = Config::default();
         config.auth.client_secret = Some(Redacted::new("s3cret".to_string()));
         let raw = toml::to_string_pretty(&config)?;
@@ -543,8 +542,8 @@ mod tests {
     }
 
     #[test]
-    fn an_old_config_gains_the_presentation_defaults(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn an_old_config_gains_the_presentation_defaults()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let config: Config = toml::from_str("[ui]\npoll_seconds = 9\n")?;
         assert_eq!(config.ui.poll_seconds, 9);
         assert_eq!(config.ui.theme, "boomslang");
@@ -599,10 +598,7 @@ mod tests {
             None,
             Some("/home/someone/.config/boomslang".into()),
         );
-        assert_eq!(
-            dirs,
-            vec![PathBuf::from("/home/someone/.config/boomslang")]
-        );
+        assert_eq!(dirs, vec![PathBuf::from("/home/someone/.config/boomslang")]);
     }
 
     /// A directory of the test's own, empty and disposable.
@@ -668,8 +664,8 @@ mod tests {
     }
 
     #[test]
-    fn a_config_is_found_wherever_it_was_left(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_config_is_found_wherever_it_was_left()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let dir = temp_dir("found")?;
         let path = dir.join("config.toml");
         std::fs::write(&path, "[auth]\nclient_id = \"abc\"\n")?;

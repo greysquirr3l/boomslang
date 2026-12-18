@@ -48,10 +48,10 @@ use jiff::Timestamp;
 /// The data behind these locks is a cache of tokens and a set of
 /// identities: losing an invariant there is not worth taking the whole
 /// process down for.
-pub(crate) fn lock_unpoisoned<T>(
-    mutex: &std::sync::Mutex<T>,
-) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+pub(crate) fn lock_unpoisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Something that hands out a bearer token.

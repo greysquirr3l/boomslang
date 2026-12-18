@@ -147,8 +147,9 @@ impl EventTime {
     /// dropped: a meeting an hour out is better than no meeting.
     #[must_use]
     pub fn instant(&self) -> Option<Timestamp> {
-        let naive =
-            jiff::fmt::temporal::DateTimeParser::new().parse_datetime(self.date_time.trim()).ok()?;
+        let naive = jiff::fmt::temporal::DateTimeParser::new()
+            .parse_datetime(self.date_time.trim())
+            .ok()?;
         let zone = self
             .time_zone
             .as_deref()

@@ -95,7 +95,10 @@ impl<'a> Channels<'a> {
     /// signed-in person can see. Private and shared channels they are not
     /// in are left out.
     pub async fn list(&self, team_id: &str) -> Result<Vec<Channel>> {
-        let page: Page<Channel> = self.graph.get(&format!("/teams/{team_id}/channels")).await?;
+        let page: Page<Channel> = self
+            .graph
+            .get(&format!("/teams/{team_id}/channels"))
+            .await?;
         Ok(page.value)
     }
 
@@ -142,7 +145,10 @@ impl<'a> Channels<'a> {
         reply_to: Option<&str>,
         message: &OutgoingMessage,
     ) -> Result<ChatMessage> {
-        let base = format!("/teams/{}/channels/{}/messages", channel.team_id, channel.channel_id);
+        let base = format!(
+            "/teams/{}/channels/{}/messages",
+            channel.team_id, channel.channel_id
+        );
         let path = match reply_to {
             Some(root) => format!("{base}/{root}/replies"),
             None => base,
@@ -178,7 +184,10 @@ mod tests {
             r#"{"id":"1","subject":"Release","replies":[{"id":"2","replyToId":"1"}]}"#,
         )?;
         assert_eq!(root.subject.as_deref(), Some("Release"));
-        assert_eq!(root.replies.first().and_then(|r| r.reply_to_id.as_deref()), Some("1"));
+        assert_eq!(
+            root.replies.first().and_then(|r| r.reply_to_id.as_deref()),
+            Some("1")
+        );
         Ok(())
     }
 
@@ -191,7 +200,10 @@ mod tests {
             },
             mentions: Vec::new(),
         };
-        assert_eq!(serde_json::to_value(body)?, serde_json::json!({"body": {"content": "hi"}}));
+        assert_eq!(
+            serde_json::to_value(body)?,
+            serde_json::json!({"body": {"content": "hi"}})
+        );
         Ok(())
     }
 

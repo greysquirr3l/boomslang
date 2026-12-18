@@ -26,7 +26,10 @@ pub fn command_menu(theme: &Palette) -> Result<SlashMenu> {
         ("/density", "Switch between cozy and compact"),
         ("/mouse", "Hand the mouse to the terminal, or take it back"),
         ("/motion full", "Every animation, including ambient ones"),
-        ("/motion reduced", "Transitions only; nothing moves while idle"),
+        (
+            "/motion reduced",
+            "Transitions only; nothing moves while idle",
+        ),
         ("/motion off", "No animation at all"),
         ("/open <chat-id>", "Open a chat by id"),
         ("/call <user-id>", "Place a call to a user"),
@@ -43,12 +46,17 @@ pub fn command_menu(theme: &Palette) -> Result<SlashMenu> {
     for t in THEMES {
         entries.insert(
             entries.len() - 4,
-            (format!("/theme {}", t.name), format!("Theme — {}", t.tagline)),
+            (
+                format!("/theme {}", t.name),
+                format!("Theme — {}", t.tagline),
+            ),
         );
     }
     let items: Vec<MenuItem> = entries
         .iter()
-        .filter_map(|(name, description)| MenuItem::try_from((name.as_str(), description.as_str())).ok())
+        .filter_map(|(name, description)| {
+            MenuItem::try_from((name.as_str(), description.as_str())).ok()
+        })
         .collect();
 
     SlashMenu::builder()

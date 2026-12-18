@@ -372,7 +372,11 @@ impl FileBrowser {
     /// and it is not a thing the filter is about.
     fn refilter(&mut self) {
         let mut shown: Vec<usize> = Vec::new();
-        if let Some(parent) = self.entries.iter().position(|entry| entry.kind == Kind::Parent) {
+        if let Some(parent) = self
+            .entries
+            .iter()
+            .position(|entry| entry.kind == Kind::Parent)
+        {
             shown.push(parent);
         }
         let mut scored: Vec<(i32, usize)> = self
@@ -380,7 +384,9 @@ impl FileBrowser {
             .iter()
             .enumerate()
             .filter(|(_, entry)| entry.kind != Kind::Parent)
-            .filter_map(|(index, entry)| fuzzy::score(&self.query, &entry.name).map(|m| (m.score, index)))
+            .filter_map(|(index, entry)| {
+                fuzzy::score(&self.query, &entry.name).map(|m| (m.score, index))
+            })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         shown.extend(scored.into_iter().map(|(_, index)| index));
@@ -414,10 +420,8 @@ mod tests {
 
     /// A folder with a few things in it, made for one test.
     fn tree(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "boomslang-files-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("boomslang-files-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("docs")).or_die("a folder");
         std::fs::write(dir.join("notes.txt"), b"notes").or_die("a file");
@@ -468,7 +472,10 @@ mod tests {
         for _ in 0..10 {
             let _ = browser.update(key(KeyCode::Down));
         }
-        assert_eq!(browser.selected().map(|entry| entry.name.clone()), Some("photo.png".to_string()));
+        assert_eq!(
+            browser.selected().map(|entry| entry.name.clone()),
+            Some("photo.png".to_string())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -502,7 +509,10 @@ mod tests {
         let mut browser = FileBrowser::new(&dir);
         // Onto the folder.
         let _ = browser.update(key(KeyCode::Down));
-        assert_eq!(browser.selected().map(|entry| entry.name.clone()), Some("docs".to_string()));
+        assert_eq!(
+            browser.selected().map(|entry| entry.name.clone()),
+            Some("docs".to_string())
+        );
         let _ = browser.update(key(KeyCode::Enter));
         assert_eq!(browser.dir(), dir.join("docs"));
         assert!(names(&browser).contains(&"report.md".to_string()));
@@ -518,12 +528,12 @@ mod tests {
         let mut browser = FileBrowser::new(&dir);
         let _ = browser.update(key(KeyCode::Down));
         let _ = browser.update(key(KeyCode::Down));
-        assert_eq!(browser.selected().map(|entry| entry.name.clone()), Some("notes.txt".to_string()));
-        let action = browser.update(key(KeyCode::Enter));
         assert_eq!(
-            action,
-            BrowserAction::Chosen(vec![dir.join("notes.txt")])
+            browser.selected().map(|entry| entry.name.clone()),
+            Some("notes.txt".to_string())
         );
+        let action = browser.update(key(KeyCode::Enter));
+        assert_eq!(action, BrowserAction::Chosen(vec![dir.join("notes.txt")]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

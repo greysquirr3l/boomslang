@@ -147,7 +147,8 @@ impl CredentialSource for AppTokenSource {
             let access_token = parsed
                 .access_token
                 .ok_or_else(|| Error::Auth("app token response carried no access token".into()))?;
-            let expires_at = Timestamp::now() + SignedDuration::from_secs(parsed.expires_in.unwrap_or(3600));
+            let expires_at =
+                Timestamp::now() + SignedDuration::from_secs(parsed.expires_in.unwrap_or(3600));
             Ok(AccessToken::new(
                 Redacted::new(access_token),
                 self.audience.clone(),

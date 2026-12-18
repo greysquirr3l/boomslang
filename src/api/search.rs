@@ -264,9 +264,7 @@ impl MessageHit {
     /// The text of the message, without the tags it is written in.
     #[must_use]
     pub fn text(&self) -> String {
-        self.body
-            .as_ref()
-            .map_or_else(String::new, Body::plain)
+        self.body.as_ref().map_or_else(String::new, Body::plain)
     }
 }
 
@@ -385,7 +383,10 @@ mod tests {
         assert_eq!(message.summary.as_deref(), Some("...the TDF account"));
 
         let request = first_request(&asked);
-        assert!(request.contains(r#""entityTypes":["chatMessage"]"#), "{request}");
+        assert!(
+            request.contains(r#""entityTypes":["chatMessage"]"#),
+            "{request}"
+        );
         assert!(request.contains(r#""queryString":"test""#), "{request}");
     }
 

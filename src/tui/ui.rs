@@ -7,6 +7,13 @@
 
 use std::time::Instant;
 
+use cornichon::adapters::ratatui::keysheet::KeySheet;
+use cornichon::adapters::ratatui::paint::{self, gradient_text};
+use cornichon::adapters::ratatui::pane::Pane;
+use cornichon::adapters::ratatui::splash::Splash;
+use cornichon::adapters::ratatui::toast::ToastView;
+use cornichon::adapters::ratatui::transition::Transition;
+use cornichon::{Motion, Palette, ShortcutsGroup, ShortcutsItem};
 use jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Position, Rect};
@@ -16,13 +23,6 @@ use ratatui::widgets::{
     Block, BorderType, Borders, Clear, Padding, Paragraph, Scrollbar, ScrollbarOrientation,
     ScrollbarState, Wrap,
 };
-use cornichon::adapters::ratatui::keysheet::KeySheet;
-use cornichon::adapters::ratatui::paint::{self, gradient_text};
-use cornichon::adapters::ratatui::pane::Pane;
-use cornichon::adapters::ratatui::splash::Splash;
-use cornichon::adapters::ratatui::toast::ToastView;
-use cornichon::adapters::ratatui::transition::Transition;
-use cornichon::{Motion, Palette, ShortcutsGroup, ShortcutsItem};
 use unicode_width::UnicodeWidthStr;
 
 use crate::api::chats::Chat;
@@ -41,7 +41,10 @@ pub const TAGLINE: &str = "a terminal client for Microsoft Teams";
 /// A pane's frame: rounded, filled, with a gradient title when focused.
 pub fn pane(theme: &Palette, title: &str, focused: bool, t: f32, motion: Motion) -> Block<'static> {
     let phase = if motion.ambient() { t * 0.15 } else { 0.0 };
-    Pane::new(theme, title).focused(focused).phase(phase).block()
+    Pane::new(theme, title)
+        .focused(focused)
+        .phase(phase)
+        .block()
 }
 
 /// The opening screen, while the first chats load.
@@ -186,7 +189,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// Run transitions and fit the colours to the terminal.
 fn finish(frame: &mut Frame, app: &mut App, elapsed: std::time::Duration, area: Rect) {
     if app.fx.is_running() {
-        app.fx.process_effects(elapsed.into(), frame.buffer_mut(), area);
+        app.fx
+            .process_effects(elapsed.into(), frame.buffer_mut(), area);
     }
     paint::quantize(frame.buffer_mut(), area, app.depth);
 }
@@ -290,7 +294,10 @@ fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut spans = vec![Span::styled(" ", base)];
     spans.extend(left);
     if left_width + right_width + 2 <= width {
-        spans.push(Span::styled(" ".repeat(width - left_width - right_width - 1), base));
+        spans.push(Span::styled(
+            " ".repeat(width - left_width - right_width - 1),
+            base,
+        ));
         spans.extend(right);
     }
     frame.render_widget(Paragraph::new(Line::from(spans)).style(base), area);
@@ -349,7 +356,10 @@ fn scroll_hint(app: &App) -> Option<Line<'static>> {
                 .add_modifier(Modifier::BOLD),
         )
     } else {
-        (format!(" ↓ {} more · End ", app.scroll), Style::default().fg(theme.warn))
+        (
+            format!(" ↓ {} more · End ", app.scroll),
+            Style::default().fg(theme.warn),
+        )
     };
     Some(Line::from(Span::styled(label, style)))
 }
@@ -448,9 +458,10 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
     let t = app.t();
     let focused = app.focus == Focus::Messages;
     let chat = app.selected_chat().cloned();
-    let title = chat
-        .as_ref()
-        .map_or_else(|| " Messages ".to_string(), |c| format!(" {} ", app.label(c)));
+    let title = chat.as_ref().map_or_else(
+        || " Messages ".to_string(),
+        |c| format!(" {} ", app.label(c)),
+    );
     let mut block = pane(&theme, &title, focused, t, app.motion);
 
     if let Some(chat) = &chat {
@@ -637,8 +648,11 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
     let count = app.compose.text().chars().count();
     if count > 0 {
         block = block.title(
-            Line::from(Span::styled(format!(" {count} "), Style::default().fg(theme.faint)))
-                .right_aligned(),
+            Line::from(Span::styled(
+                format!(" {count} "),
+                Style::default().fg(theme.faint),
+            ))
+            .right_aligned(),
         );
     }
     let inner = block.inner(area).inner(Margin {
@@ -699,7 +713,9 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(Span::styled(
                 truncate(&hint, width),
-                Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(theme.faint)
+                    .add_modifier(Modifier::ITALIC),
             )),
             inner,
         );
@@ -727,12 +743,17 @@ fn to_row(app: &App, width: u16) -> Line<'static> {
     let label = Span::styled("To: ", Style::default().fg(theme.faint));
     match app.recipient() {
         Some(person) => {
-            let name = truncate(&format!("@{}", person.name), usize::from(width).saturating_sub(4));
+            let name = truncate(
+                &format!("@{}", person.name),
+                usize::from(width).saturating_sub(4),
+            );
             Line::from(vec![
                 label,
                 Span::styled(
                     name,
-                    Style::default().fg(theme.accent).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
                 ),
             ])
         }
@@ -740,7 +761,9 @@ fn to_row(app: &App, width: u16) -> Line<'static> {
             label,
             Span::styled(
                 "pick someone…",
-                Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC),
+                Style::default()
+                    .fg(theme.faint)
+                    .add_modifier(Modifier::ITALIC),
             ),
         ]),
     }
@@ -818,7 +841,12 @@ fn draw_mentions(frame: &mut Frame, app: &App, compose: Rect) {
     let height = rows.saturating_add(2);
     let x = compose.x + compose.width.saturating_sub(width) / 2;
     let y = compose.y.saturating_sub(height);
-    let popup = Rect { x, y, width, height };
+    let popup = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
     frame.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -874,6 +902,7 @@ const fn compose_hints(app: &App) -> &'static [(&'static str, &'static str)] {
     ]
 }
 
+#[allow(clippy::too_many_lines)]
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let theme = app.theme;
     let t = app.t();
@@ -914,7 +943,14 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     } else if in_channel && app.focus == Focus::Messages {
         &[
             ("[ ]", "pick thread"),
-            ("⏎", if app.selected_thread.is_some() { "reply" } else { "new post" }),
+            (
+                "⏎",
+                if app.selected_thread.is_some() {
+                    "reply"
+                } else {
+                    "new post"
+                },
+            ),
             ("Esc", "new post"),
             ("PgUp", "older"),
             ("?", "help"),
@@ -948,7 +984,9 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     if let Some(err) = &app.error {
         right.push(Span::styled(
             format!("✖ {} ", truncate(err, 60)),
-            Style::default().fg(theme.danger).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme.danger)
+                .add_modifier(Modifier::BOLD),
         ));
     } else if app.busy {
         right.push(Span::styled(
@@ -956,7 +994,10 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(theme.accent),
         ));
     } else {
-        right.push(Span::styled(format!("{} ", app.status), Style::default().fg(theme.faint)));
+        right.push(Span::styled(
+            format!("{} ", app.status),
+            Style::default().fg(theme.faint),
+        ));
     }
     let right_width: usize = right.iter().map(|s| s.content.width()).sum();
     let width = usize::from(area.width);
@@ -1091,14 +1132,20 @@ fn draw_overlay(frame: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
         Overlay::Commands(menu) => {
             let area = centered(area, 64, 18);
             frame.render_widget(Clear, area);
-            frame.render_widget(Block::default().style(Style::default().bg(theme.panel)), area);
+            frame.render_widget(
+                Block::default().style(Style::default().bg(theme.panel)),
+                area,
+            );
             frame.render_widget(menu, area);
             area
         }
         Overlay::ChatPicker(menu) => {
             let area = centered(area, 70, 24);
             frame.render_widget(Clear, area);
-            frame.render_widget(Block::default().style(Style::default().bg(theme.panel)), area);
+            frame.render_widget(
+                Block::default().style(Style::default().bg(theme.panel)),
+                area,
+            );
             frame.render_widget(menu, area);
             area
         }
@@ -1128,9 +1175,21 @@ fn draw_confirm(frame: &mut Frame, app: &App, confirm: &Confirm, area: Rect) -> 
         Line::from(Span::styled(confirm.detail.clone(), body.fg(theme.muted))),
         Line::default(),
         Line::from(vec![
-            Span::styled(" y ", Style::default().fg(theme.bg).bg(theme.danger).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " y ",
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.danger)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(" yes    ", body.fg(theme.text)),
-            Span::styled(" n ", Style::default().fg(theme.bg).bg(theme.faint).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " n ",
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.faint)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(" Esc  no", body.fg(theme.muted)),
         ]),
     ];
@@ -1277,7 +1336,8 @@ fn draw_status_picker(frame: &mut Frame, app: &App, picker: &StatusPicker, area:
     let inner_area = block.inner(box_area);
     frame.render_widget(Paragraph::new(lines).block(block), box_area);
     // The cursor sits in the message, so it is clear where the words go.
-    let x = inner_area.x + u16::try_from(label).unwrap_or(0) + u16::try_from(cursor_col).unwrap_or(0);
+    let x =
+        inner_area.x + u16::try_from(label).unwrap_or(0) + u16::try_from(cursor_col).unwrap_or(0);
     let y = inner_area.y + u16::try_from(message_row).unwrap_or(0);
     frame.set_cursor_position(Position::new(
         x.min(inner_area.right()),
@@ -1287,12 +1347,7 @@ fn draw_status_picker(frame: &mut Frame, app: &App, picker: &StatusPicker, area:
 }
 
 /// The browser of the files on this machine.
-fn draw_file_browser(
-    frame: &mut Frame,
-    app: &App,
-    browser: &FileBrowser,
-    area: Rect,
-) -> Rect {
+fn draw_file_browser(frame: &mut Frame, app: &App, browser: &FileBrowser, area: Rect) -> Rect {
     let theme = app.theme;
     let body = Style::default().bg(theme.panel);
     let width: u16 = 74;
@@ -1313,7 +1368,11 @@ fn draw_file_browser(
             } else {
                 query.to_string()
             },
-            body.fg(if query.is_empty() { theme.muted } else { theme.text }),
+            body.fg(if query.is_empty() {
+                theme.muted
+            } else {
+                theme.text
+            }),
         ),
     ]));
 
@@ -1406,10 +1465,7 @@ fn file_rows(browser: &FileBrowser, area: Rect) -> Vec<(Rect, usize)> {
         .enumerate()
         .map(|(row, _)| {
             let y = first.saturating_add(u16::try_from(row).unwrap_or(0));
-            (
-                Rect::new(inner.x, y, inner.width, 1),
-                row,
-            )
+            (Rect::new(inner.x, y, inner.width, 1), row)
         })
         .collect()
 }
@@ -1431,7 +1487,11 @@ fn draw_help(frame: &mut Frame, app: &App, area: Rect) -> Rect {
         themes.push(Span::styled(t.name, style));
     }
     let groups = help_groups();
-    let phase = if app.motion.ambient() { app.t() * 0.15 } else { 0.0 };
+    let phase = if app.motion.ambient() {
+        app.t() * 0.15
+    } else {
+        0.0
+    };
     let sheet = KeySheet::new(&groups, &theme)
         .title("boomslang · keys")
         .footer(Line::from(themes))
@@ -1460,8 +1520,8 @@ mod tests {
 
     use super::*;
     use crate::api::chats::{Chat, ChatMessage, IdentitySet, MessageBody, MessagePage, User};
-    use crate::testkit::OrDie;
     use crate::cache::MessageCache;
+    use crate::testkit::OrDie;
     use cornichon::{ColorDepth, Density, ToastKind};
 
     fn message(id: &str, author: &str, minute: u32, text: &str) -> ChatMessage {
@@ -1508,7 +1568,12 @@ mod tests {
             MessagePage {
                 messages: vec![
                     message("2", "Nick Campbell", 8, "<p>on it</p>"),
-                    message("1", "Steven Baker", 7, "<p>can you look at the <b>IP</b>?</p>"),
+                    message(
+                        "1",
+                        "Steven Baker",
+                        7,
+                        "<p>can you look at the <b>IP</b>?</p>",
+                    ),
                 ],
                 older: None,
             },
@@ -1596,7 +1661,8 @@ mod tests {
             u16::try_from(row[..at].chars().count()).unwrap_or(0)
         };
         assert!(
-            a.presence_area.contains(Position::new(cell("Nick Campbell"), 0)),
+            a.presence_area
+                .contains(Position::new(cell("Nick Campbell"), 0)),
             "{:?} does not hold the name",
             a.presence_area
         );

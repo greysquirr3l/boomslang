@@ -38,7 +38,10 @@ fn source_files(directory: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<(
     for entry in std::fs::read_dir(directory)? {
         let path = entry?.path();
         if path.is_dir() {
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
             if SKIPPED.contains(&name) {
                 continue;
             }

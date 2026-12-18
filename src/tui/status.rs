@@ -11,7 +11,7 @@
 use cornichon::{EditorAction, TextEditor};
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::api::presence::{self, State, STATES};
+use crate::api::presence::{self, STATES, State};
 
 /// How many states are on show at once.
 const WINDOW: usize = 5;
@@ -71,7 +71,9 @@ impl StatusPicker {
 
     /// The state under the cursor, as the API wants it.
     pub fn state(&self) -> &'static str {
-        STATES.get(self.selected).map_or("available", |state| state.name)
+        STATES
+            .get(self.selected)
+            .map_or("available", |state| state.name)
     }
 
     /// The states on show.

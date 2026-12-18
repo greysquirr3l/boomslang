@@ -146,7 +146,10 @@ mod tests {
     fn a_mention_becomes_an_at_element() {
         let message = compose("@Ada hello", &[draft("u1", "Ada")]);
         assert_eq!(message.body.content_type.as_deref(), Some("html"));
-        assert_eq!(message.body.content, "<div><at id=\"0\">Ada</at> hello</div>");
+        assert_eq!(
+            message.body.content,
+            "<div><at id=\"0\">Ada</at> hello</div>"
+        );
         assert_eq!(message.mentions.len(), 1);
         assert_eq!(message.mentions.first().map(|m| m.id), Some(0));
         assert_eq!(
@@ -154,14 +157,20 @@ mod tests {
             Some("Ada")
         );
         assert_eq!(
-            message.mentions.first().map(|m| m.mentioned.user.id.as_str()),
+            message
+                .mentions
+                .first()
+                .map(|m| m.mentioned.user.id.as_str()),
             Some("u1")
         );
     }
 
     #[test]
     fn the_mentions_are_numbered_in_the_order_the_text_has_them() {
-        let message = compose("@Bryel @Ada hello", &[draft("u1", "Ada"), draft("u2", "Bryel")]);
+        let message = compose(
+            "@Bryel @Ada hello",
+            &[draft("u1", "Ada"), draft("u2", "Bryel")],
+        );
         assert_eq!(
             message.body.content,
             "<div><at id=\"0\">Bryel</at> <at id=\"1\">Ada</at> hello</div>"

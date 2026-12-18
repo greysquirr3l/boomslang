@@ -119,13 +119,8 @@ impl TeamsClient {
 
         let source: Arc<dyn CredentialSource> = delegated.clone();
         let store: Arc<dyn TokenStore> = session.clone();
-        let delegated_client = TokenClient::new(
-            source,
-            identity.clone(),
-            audience.clone(),
-            scopes,
-            store,
-        );
+        let delegated_client =
+            TokenClient::new(source, identity.clone(), audience.clone(), scopes, store);
         let bearer = Arc::new(delegated_client);
         let graph = GraphClient::new(config.graph.base.clone(), bearer.clone())?;
 
@@ -284,7 +279,11 @@ impl TeamsClient {
         let chats = Chats::new(&self.graph, self.config.ui.page_size);
         if self.previews.load(Ordering::Relaxed) {
             match chats.list(true).await {
-                Err(Error::Api { status: 400, code: _, message: _ }) => {
+                Err(Error::Api {
+                    status: 400,
+                    code: _,
+                    message: _,
+                }) => {
                     self.previews.store(false, Ordering::Relaxed);
                 }
                 other => return other,
@@ -444,7 +443,10 @@ impl TeamsClient {
 
     /// Whether the signed-in person's token carries a scope.
     pub fn has_scope(&self, scope: &str) -> bool {
-        self.identity.scopes().iter().any(|granted| granted == scope)
+        self.identity
+            .scopes()
+            .iter()
+            .any(|granted| granted == scope)
     }
 
     /// Starts a chat with one person.
@@ -465,7 +467,11 @@ impl TeamsClient {
     ///
     /// Returns [`Error::Auth`] when nobody is signed in, and
     /// [`Error::Api`] when Graph refuses.
-    pub async fn send_message(&self, chat_id: &str, message: &OutgoingMessage) -> Result<ChatMessage> {
+    pub async fn send_message(
+        &self,
+        chat_id: &str,
+        message: &OutgoingMessage,
+    ) -> Result<ChatMessage> {
         Chats::new(&self.graph, self.config.ui.page_size)
             .send(chat_id, message)
             .await
@@ -560,7 +566,12 @@ impl TeamsClient {
     /// Returns [`Error::Auth`] when nobody is signed in, and
     /// [`Error::Api`] when Graph refuses — a 403 when the session lacks
     /// `Chat.ReadWrite`.
-    pub async fn set_chat_hidden(&self, chat_id: &str, user: &UserIdentity, hidden: bool) -> Result<()> {
+    pub async fn set_chat_hidden(
+        &self,
+        chat_id: &str,
+        user: &UserIdentity,
+        hidden: bool,
+    ) -> Result<()> {
         Chats::new(&self.graph, self.config.ui.page_size)
             .set_hidden(chat_id, user, hidden)
             .await
@@ -827,7 +838,9 @@ impl TeamsClient {
     /// Returns [`Error::Auth`] when the registration has no client
     /// secret, and [`Error::Api`] when Graph refuses.
     pub async fn call_user(&self, user_id: &str) -> Result<Call> {
-        Calls::new(&self.app_graph).create_to_user(user_id, &["audio"]).await
+        Calls::new(&self.app_graph)
+            .create_to_user(user_id, &["audio"])
+            .await
     }
 
     /// The state of a call.

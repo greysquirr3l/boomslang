@@ -67,7 +67,10 @@ pub fn score(query: &str, candidate: &str) -> Option<Match> {
     let wanted: Vec<char> = query.chars().collect();
     let text: Vec<char> = candidate.chars().collect();
     if wanted.is_empty() {
-        return Some(Match { score: 0, positions: Vec::new() });
+        return Some(Match {
+            score: 0,
+            positions: Vec::new(),
+        });
     }
     if wanted.len() > text.len() {
         return None;
@@ -162,13 +165,19 @@ mod tests {
     #[test]
     fn the_best_alignment_is_kept() {
         // Greedy would take the first "h" in "the"; the word start is better.
-        let m = score("hop", "the Hopper chat").unwrap_or_else(|| Match { score: 0, positions: vec![] });
+        let m = score("hop", "the Hopper chat").unwrap_or_else(|| Match {
+            score: 0,
+            positions: vec![],
+        });
         assert_eq!(m.positions, vec![4, 5, 6]);
     }
 
     #[test]
     fn positions_count_characters_not_bytes() {
-        let m = score("zo", "Zoë Örn").unwrap_or_else(|| Match { score: 0, positions: vec![] });
+        let m = score("zo", "Zoë Örn").unwrap_or_else(|| Match {
+            score: 0,
+            positions: vec![],
+        });
         assert_eq!(m.positions, vec![0, 1]);
         assert!(score("ör", "Zoë Örn").is_some());
     }

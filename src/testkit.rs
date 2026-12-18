@@ -168,7 +168,9 @@ pub fn first_request(asked: &Arc<Mutex<Vec<String>>>) -> String {
 
 /// Locks a mutex, taking the poison rather than panicking.
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

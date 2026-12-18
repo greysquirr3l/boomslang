@@ -142,7 +142,9 @@ impl BrowserSignIn {
             "{}/oauth2/v2.0/authorize",
             authority.trim_end_matches('/')
         ))
-        .map_err(|error| Error::Config(format!("the authorization URL cannot be built: {error}")))?;
+        .map_err(|error| {
+            Error::Config(format!("the authorization URL cannot be built: {error}"))
+        })?;
 
         url.query_pairs_mut()
             .append_pair("client_id", client_id)
@@ -202,14 +204,14 @@ impl BrowserSignIn {
             }
 
             let accepted = tokio::time::timeout(remaining, self.listener.accept()).await;
-            let (mut stream, _) = accepted
-                .map_err(|_| {
-                    Error::Auth("the browser did not come back before the sign-in timed out".into())
-                })??;
+            let (mut stream, _) = accepted.map_err(|_| {
+                Error::Auth("the browser did not come back before the sign-in timed out".into())
+            })??;
 
             let mut buffer = vec![0_u8; MAX_REQUEST_BYTES];
             let read = stream.read(&mut buffer).await?;
-            let request = String::from_utf8_lossy(buffer.get(..read).unwrap_or_default()).to_string();
+            let request =
+                String::from_utf8_lossy(buffer.get(..read).unwrap_or_default()).to_string();
 
             // A browser makes other requests to the loopback address —
             // a favicon, say — and the first one to arrive is not
@@ -356,8 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn a_code_is_read_out_of_the_request(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_code_is_read_out_of_the_request() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let request = "GET /?code=abc123&state=xyz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
 
         let callback = callback(request).ok_or("the request was not a callback")?;
@@ -367,8 +368,8 @@ mod tests {
     }
 
     #[test]
-    fn a_state_that_does_not_match_is_refused(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_state_that_does_not_match_is_refused()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let request = "GET /?code=abc123&state=other HTTP/1.1\r\n\r\n";
 
         let callback = callback(request).ok_or("the request was not a callback")?;
@@ -385,8 +386,8 @@ mod tests {
     }
 
     #[test]
-    fn an_error_from_the_directory_is_reported(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn an_error_from_the_directory_is_reported()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let request = "GET /?error=access_denied&error_description=nope HTTP/1.1\r\n\r\n";
 
         let callback = callback(request).ok_or("the request was not a callback")?;
@@ -404,11 +405,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_authorization_url_carries_the_challenge_and_the_state(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let sign_in =
-            BrowserSignIn::start("https://login.microsoftonline.com/tenant", "client", "User.Read")
-                .await?;
+    async fn the_authorization_url_carries_the_challenge_and_the_state()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let sign_in = BrowserSignIn::start(
+            "https://login.microsoftonline.com/tenant",
+            "client",
+            "User.Read",
+        )
+        .await?;
 
         let url = Url::parse(sign_in.url())?;
         let pairs: std::collections::HashMap<String, String> = url
@@ -417,7 +421,10 @@ mod tests {
             .collect();
 
         assert_eq!(pairs.get("response_type").map(String::as_str), Some("code"));
-        assert_eq!(pairs.get("code_challenge_method").map(String::as_str), Some("S256"));
+        assert_eq!(
+            pairs.get("code_challenge_method").map(String::as_str),
+            Some("S256")
+        );
         assert_eq!(pairs.get("client_id").map(String::as_str), Some("client"));
         assert_eq!(pairs.get("scope").map(String::as_str), Some("User.Read"));
         assert_eq!(

@@ -96,9 +96,7 @@ impl Audience {
             )));
         }
         if value.chars().any(char::is_whitespace) {
-            return Err(Error::Config(
-                "the audience contains whitespace".into(),
-            ));
+            return Err(Error::Config("the audience contains whitespace".into()));
         }
         if value.chars().any(char::is_control) {
             return Err(Error::Config(
@@ -277,9 +275,7 @@ impl ScopeSet {
                 return Err(Error::Config("a scope contains whitespace".into()));
             }
             if value.chars().any(char::is_control) {
-                return Err(Error::Config(
-                    "a scope contains a control character".into(),
-                ));
+                return Err(Error::Config("a scope contains a control character".into()));
             }
             collected.push(value.to_owned());
         }

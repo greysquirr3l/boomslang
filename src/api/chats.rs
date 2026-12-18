@@ -416,7 +416,11 @@ impl ChatMessage {
             .as_ref()
             .and_then(|b| b.content_type.as_deref())
             .is_some_and(|t| t.eq_ignore_ascii_case("html"));
-        let mut text = if is_html { strip_html(&raw) } else { raw.trim().to_string() };
+        let mut text = if is_html {
+            strip_html(&raw)
+        } else {
+            raw.trim().to_string()
+        };
 
         for attachment in &self.attachments {
             // A quoted reply rides along as an attachment; the quote
@@ -595,9 +599,7 @@ impl Chat {
         let Some(activity) = self.last_activity() else {
             return false;
         };
-        if me.is_some()
-            && self.last_message.as_ref().and_then(ChatMessage::author_id) == me
-        {
+        if me.is_some() && self.last_message.as_ref().and_then(ChatMessage::author_id) == me {
             return false;
         }
         let read = self.viewpoint.as_ref().and_then(|v| v.last_read);
@@ -615,11 +617,19 @@ impl Chat {
     pub fn from_channel(team: &Team, channel: &Channel) -> Self {
         Self {
             id: channel.id.clone(),
-            topic: Some(channel.display_name.clone().unwrap_or_else(|| "channel".to_string())),
+            topic: Some(
+                channel
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| "channel".to_string()),
+            ),
             conversation_type: Some("channel".into()),
             channel: Some(ChannelRef {
                 team_id: team.id.clone(),
-                team_name: team.display_name.clone().unwrap_or_else(|| "team".to_string()),
+                team_name: team
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| "team".to_string()),
                 channel_id: channel.id.clone(),
                 membership_type: channel.membership_type.clone(),
             }),
@@ -639,7 +649,9 @@ impl Chat {
 
     /// The membership of a user in this chat.
     pub fn member(&self, user_id: &str) -> Option<&ChatMember> {
-        self.members.iter().find(|m| m.user_id.as_deref() == Some(user_id))
+        self.members
+            .iter()
+            .find(|m| m.user_id.as_deref() == Some(user_id))
     }
 
     /// The tenant of the person `user_id` in this chat.
@@ -946,7 +958,11 @@ impl<'a> Chats<'a> {
     /// chat from the signed-in person's list, or show it again. Delegated
     /// callers can only do this for themselves. Needs `Chat.ReadWrite`.
     pub async fn set_hidden(&self, chat_id: &str, user: &UserIdentity, hidden: bool) -> Result<()> {
-        let verb = if hidden { "hideForUser" } else { "unhideForUser" };
+        let verb = if hidden {
+            "hideForUser"
+        } else {
+            "unhideForUser"
+        };
         let body = HideBody { user };
         self.graph
             .post_no_content(&format!("/chats/{chat_id}/{verb}"), &body)
@@ -1120,10 +1136,7 @@ impl<'a> Chats<'a> {
     pub async fn create_one_on_one(&self, my_id: &str, their_id: &str) -> Result<Chat> {
         let body = CreateChatBody {
             chat_type: "oneOnOne",
-            members: vec![
-                NewChatMember::owner(my_id),
-                NewChatMember::owner(their_id),
-            ],
+            members: vec![NewChatMember::owner(my_id), NewChatMember::owner(their_id)],
         };
         self.graph.post("/chats", &body).await
     }
@@ -1152,7 +1165,9 @@ impl<'a> Chats<'a> {
             body: &message.body,
             mentions: message.mentions.clone(),
         };
-        self.graph.post(&format!("/chats/{chat_id}/messages"), &body).await
+        self.graph
+            .post(&format!("/chats/{chat_id}/messages"), &body)
+            .await
     }
 }
 
@@ -1185,7 +1200,10 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     while let Some(at) = tag[from..].find(name) {
         let at = from + at;
         from = at + name.len();
-        let spaced = tag[..at].chars().next_back().is_some_and(char::is_whitespace);
+        let spaced = tag[..at]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace);
         let after = tag[at + name.len()..].trim_start();
         if !spaced || !after.starts_with('=') {
             continue;
@@ -1233,8 +1251,8 @@ mod tests {
     }
 
     #[test]
-    fn the_send_body_carries_the_content_and_nothing_else(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn the_send_body_carries_the_content_and_nothing_else()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let message = OutgoingMessage {
             body: OutgoingBody {
                 content_type: None,
@@ -1265,8 +1283,8 @@ mod tests {
     }
 
     #[test]
-    fn a_body_with_a_mention_is_html_and_carries_the_mention(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_body_with_a_mention_is_html_and_carries_the_mention()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let message = OutgoingMessage {
             body: OutgoingBody {
                 content_type: Some("html".to_string()),
@@ -1322,8 +1340,8 @@ mod tests {
     }
 
     #[test]
-    fn a_message_carries_the_time_it_was_sent(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_message_carries_the_time_it_was_sent()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let raw = r#"{
             "id": "1",
             "createdDateTime": "2026-12-10T21:03:27.417Z",
@@ -1358,14 +1376,10 @@ mod tests {
     }
 
     #[test]
-    fn a_new_chat_names_both_people(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_new_chat_names_both_people() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let body = CreateChatBody {
             chat_type: "oneOnOne",
-            members: vec![
-                NewChatMember::owner("me"),
-                NewChatMember::owner("them"),
-            ],
+            members: vec![NewChatMember::owner("me"), NewChatMember::owner("them")],
         };
         let json = serde_json::to_value(&body)?;
         assert_eq!(
@@ -1410,10 +1424,7 @@ mod tests {
     #[test]
     fn a_message_knows_the_pictures_it_carries() {
         let url = "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc";
-        let m = message(
-            &format!("<p>look</p><p><img src=\"{url}\"></p>"),
-            "html",
-        );
+        let m = message(&format!("<p>look</p><p><img src=\"{url}\"></p>"), "html");
         assert_eq!(m.images(), vec![url.to_string()]);
     }
 
@@ -1426,7 +1437,8 @@ mod tests {
         assert_eq!(
             m.images(),
             vec![
-                "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc".to_string()
+                "https://graph.microsoft.com/v1.0/chats/c/messages/m/hostedContents/abc"
+                    .to_string()
             ]
         );
     }
@@ -1523,17 +1535,23 @@ mod tests {
     }
 
     #[test]
-    fn the_hide_body_names_the_user_and_tenant(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let user = UserIdentity { id: "u1".into(), tenant_id: "t1".into() };
+    fn the_hide_body_names_the_user_and_tenant()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let user = UserIdentity {
+            id: "u1".into(),
+            tenant_id: "t1".into(),
+        };
         let json = serde_json::to_value(HideBody { user: &user })?;
-        assert_eq!(json, serde_json::json!({"user": {"id": "u1", "tenantId": "t1"}}));
+        assert_eq!(
+            json,
+            serde_json::json!({"user": {"id": "u1", "tenantId": "t1"}})
+        );
         Ok(())
     }
 
     #[test]
-    fn a_meeting_chat_names_its_own_tenant(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_meeting_chat_names_its_own_tenant() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
         // A meeting chat does not always list its people, so the member
         // list cannot be the only source of the tenant.
         let chat: Chat =
@@ -1544,8 +1562,8 @@ mod tests {
     }
 
     #[test]
-    fn the_members_own_tenant_is_the_one_named(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn the_members_own_tenant_is_the_one_named()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let chat: Chat = serde_json::from_str(
             r#"{"id":"c1","tenantId":"t2","members":[{"userId":"me","tenantId":"t1"}]}"#,
         )?;
@@ -1554,8 +1572,8 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_with_no_tenant_anywhere_names_none(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_chat_with_no_tenant_anywhere_names_none()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let chat: Chat = serde_json::from_str(r#"{"id":"c1"}"#)?;
         assert_eq!(chat.member_tenant("me"), None);
         assert_eq!(chat.tenant_id, None);
@@ -1563,8 +1581,8 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_chat_is_read_from_its_viewpoint(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_hidden_chat_is_read_from_its_viewpoint()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let chat: Chat = serde_json::from_str(
             r#"{"id":"c1","viewpoint":{"isHidden":true,"lastMessageReadDateTime":null}}"#,
         )?;
@@ -1671,7 +1689,10 @@ mod tests {
         assert_eq!(first.chat_id.as_deref(), Some("c1"));
         // The cursor is the link to the next round.
         assert!(
-            round.cursor.as_deref().is_some_and(|c| c.ends_with("/cursor")),
+            round
+                .cursor
+                .as_deref()
+                .is_some_and(|c| c.ends_with("/cursor")),
             "{:?}",
             round.cursor
         );
@@ -1799,7 +1820,8 @@ mod tests {
             content_type: Some("text".to_string()),
             content: "on it".to_string(),
         };
-        block_on(chats.reply_with_quote("c1", &["m1".to_string()], &body)).or_die("the reply is sent");
+        block_on(chats.reply_with_quote("c1", &["m1".to_string()], &body))
+            .or_die("the reply is sent");
 
         let request = first_request(&asked);
         assert!(
@@ -1818,11 +1840,8 @@ mod tests {
         let (base, asked) = recording(r#"{"id":"c2"}"#);
         let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
         let chats = Chats::new(&graph, 50);
-        let chat = block_on(chats.create_group(
-            "me",
-            &["u1".to_string(), "u2".to_string()],
-        ))
-        .or_die("the chat is made");
+        let chat = block_on(chats.create_group("me", &["u1".to_string(), "u2".to_string()]))
+            .or_die("the chat is made");
         assert_eq!(chat.id, "c2");
 
         let request = first_request(&asked);

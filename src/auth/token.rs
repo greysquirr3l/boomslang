@@ -353,8 +353,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_is_minted_once_and_then_served_from_the_cache(
-    ) -> TestResult {
+    async fn a_token_is_minted_once_and_then_served_from_the_cache() -> TestResult {
         let source = Arc::new(CountingSource::new());
         let store = Arc::new(TokenCache::new());
         let client = client(&source, &store)?;
@@ -393,7 +392,10 @@ mod tests {
         );
         let token = other_client.token(now).await?;
 
-        assert_eq!(token.audience().as_str(), "https://chatsvcagg.teams.microsoft.com");
+        assert_eq!(
+            token.audience().as_str(),
+            "https://chatsvcagg.teams.microsoft.com"
+        );
         assert_eq!(source.minted.load(std::sync::atomic::Ordering::SeqCst), 2);
         Ok(())
     }

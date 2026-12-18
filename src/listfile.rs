@@ -13,12 +13,7 @@ use crate::error::Result;
 /// The file of the given name, beside the config in use.
 pub fn path(config: &Config, name: &str) -> Option<PathBuf> {
     let config = config.config_path().ok()?;
-    Some(
-        config
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(name),
-    )
+    Some(config.parent().unwrap_or_else(|| Path::new(".")).join(name))
 }
 
 /// The strings in the file. A missing or unreadable file means none.

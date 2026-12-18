@@ -17,8 +17,7 @@ use crate::auth::types::{Audience, Redacted, ScopeSet, TenantId};
 use crate::error::Result;
 
 /// A future that produces an access token.
-pub type CredentialFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<AccessToken>> + Send + 'a>>;
+pub type CredentialFuture<'a> = Pin<Box<dyn Future<Output = Result<AccessToken>> + Send + 'a>>;
 
 /// The kind of credential a source presents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,11 +105,7 @@ pub struct AccessToken {
 impl AccessToken {
     /// Builds a token.
     #[must_use]
-    pub const fn new(
-        value: Redacted<String>,
-        audience: Audience,
-        expires_at: Timestamp,
-    ) -> Self {
+    pub const fn new(value: Redacted<String>, audience: Audience, expires_at: Timestamp) -> Self {
         Self {
             value,
             audience,
@@ -198,7 +193,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_access_token_never_renders_its_value() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn an_access_token_never_renders_its_value()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let token = AccessToken::new(
             Redacted::new("secret-token".to_string()),
             Audience::parse("https://graph.microsoft.com")?,

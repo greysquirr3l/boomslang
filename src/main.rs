@@ -1,28 +1,28 @@
 //! boomslang — a terminal UI Microsoft Teams client.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow;
 use std::io::Stdout;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use jiff::Timestamp;
 use crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen, SetTitle,
+    EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
 };
+use jiff::Timestamp;
+use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Position;
-use ratatui::Terminal;
 use tokio::sync::mpsc;
 
 use boomslang::api::calls::Call;
@@ -32,9 +32,9 @@ use boomslang::api::chats::{
 };
 use boomslang::api::files::Upload;
 use boomslang::api::presence::{self, UserPresence};
+use boomslang::auth::SessionStore;
 use boomslang::auth::authorization_code::open_in_browser;
 use boomslang::auth::source::AccessToken;
-use boomslang::auth::SessionStore;
 use boomslang::cache::{MessageCache, Older};
 use boomslang::config::Config;
 use boomslang::cornichon_menu::{chat_picker, command_menu};
@@ -53,7 +53,11 @@ use cornichon::domain::text::truncate;
 use cornichon::{ColorDepth, Density, EditorAction, MONO, Motion, ToastKind};
 
 #[derive(Parser, Debug)]
-#[command(name = "boomslang", version, about = "A terminal UI Microsoft Teams client")]
+#[command(
+    name = "boomslang",
+    version,
+    about = "A terminal UI Microsoft Teams client"
+)]
 struct Cli {
     /// Path to the config file (default: the platform config directory).
     #[arg(long, global = true)]
@@ -400,12 +404,14 @@ async fn main() -> Result<()> {
             message_id,
             reaction,
         } => command_unreact(config, &chat_id, &message_id, &reaction).await,
-        Command::Delete { chat_id, message_id } => {
-            command_delete(config, &chat_id, &message_id).await
-        }
-        Command::Undelete { chat_id, message_id } => {
-            command_undelete(config, &chat_id, &message_id).await
-        }
+        Command::Delete {
+            chat_id,
+            message_id,
+        } => command_delete(config, &chat_id, &message_id).await,
+        Command::Undelete {
+            chat_id,
+            message_id,
+        } => command_undelete(config, &chat_id, &message_id).await,
         Command::Quote {
             chat_id,
             message_id,
@@ -616,9 +622,7 @@ async fn command_calendar(config: Config, days: u64) -> Result<()> {
         .await
         .map_err(|err| anyhow::anyhow!(needs_scope(&err, "Calendars.Read", false)))?;
     for event in events {
-        let when = event
-            .begins()
-            .map_or_else(String::new, |at| at.to_string());
+        let when = event.begins().map_or_else(String::new, |at| at.to_string());
         // A meeting that can be joined is joined from where it is
         // rather than where it is written down.
         let where_ = event.join_url().map_or_else(
@@ -682,9 +686,10 @@ async fn command_upload(config: Config, chat_id: &str, files: &[PathBuf]) -> Res
     let client = signed_in_client(config).await?;
     for path in files {
         let bytes = std::fs::read(path)?;
-        let name = path
-            .file_name()
-            .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
         let message = client.upload_file(chat_id, &name, &bytes).await?;
         println!("Sent {} as {name}", message.id);
     }
@@ -693,9 +698,10 @@ async fn command_upload(config: Config, chat_id: &str, files: &[PathBuf]) -> Res
 
 /// The name of a file, without the directories it is in.
 fn file_name(name: &str) -> String {
-    std::path::Path::new(name)
-        .file_name()
-        .map_or_else(|| name.to_string(), |name| name.to_string_lossy().into_owned())
+    std::path::Path::new(name).file_name().map_or_else(
+        || name.to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 async fn command_react(
@@ -1099,7 +1105,10 @@ async fn event_loop(
         if app.splash.is_some() && app.splash_done() {
             app.close_splash();
         }
-        if terminal.draw(|frame| boomslang::tui::ui::draw(frame, &mut app)).is_err() {
+        if terminal
+            .draw(|frame| boomslang::tui::ui::draw(frame, &mut app))
+            .is_err()
+        {
             break Ok(());
         }
         // A conversation too short to fill the pane fetches what is above
@@ -1107,7 +1116,10 @@ async fn event_loop(
         if app.max_scroll == 0
             && app.splash.is_none()
             && !app.selected_is_loading()
-            && matches!(app.selected_history().map(|h| &h.older), Some(Older::More(_)))
+            && matches!(
+                app.selected_history().map(|h| &h.older),
+                Some(Older::More(_))
+            )
         {
             request_older(&mut app, ctx);
         }
@@ -1299,7 +1311,10 @@ fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
 }
 
 fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
-    drop(execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags));
+    drop(execute!(
+        terminal.backend_mut(),
+        PopKeyboardEnhancementFlags
+    ));
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
@@ -1615,7 +1630,12 @@ fn handle_global_key(app: &mut App, key: KeyEvent) -> ControlFlow<Option<Action>
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
         KeyCode::Char('p') if ctrl => {
-            let shown: Vec<Chat> = app.chats().iter().filter(|c| !c.is_hidden()).cloned().collect();
+            let shown: Vec<Chat> = app
+                .chats()
+                .iter()
+                .filter(|c| !c.is_hidden())
+                .cloned()
+                .collect();
             match chat_picker(&shown, app.me.as_deref(), &app.theme) {
                 Ok(menu) => open_overlay(app, Overlay::ChatPicker(menu)),
                 Err(err) => app.fail(format!("{err:?}")),
@@ -1794,18 +1814,12 @@ fn handle_compose_key(app: &mut App, key: KeyEvent) -> Option<Action> {
         return None;
     }
     // On an empty message, backspace takes the last file off the list.
-    if key.code == KeyCode::Backspace
-        && app.compose.text().is_empty()
-        && app.unstage_last()
-    {
+    if key.code == KeyCode::Backspace && app.compose.text().is_empty() && app.unstage_last() {
         return None;
     }
     // In a new chat, the backspace on an empty message changes who the
     // chat is for.
-    if app.is_new_chat()
-        && key.code == KeyCode::Backspace
-        && app.compose.text().is_empty()
-    {
+    if app.is_new_chat() && key.code == KeyCode::Backspace && app.compose.text().is_empty() {
         app.clear_recipient();
         open_contacts(app);
         return None;
@@ -1954,12 +1968,12 @@ fn command_action(name: &str) -> Action {
         "/hide" => Action::ToggleHidden,
         "/leave" => Action::AskLeave,
         "/attach" => Action::Attach,
-        other if other.starts_with("/theme") => {
-            Some(arg("/theme")).filter(|s| !s.is_empty()).map_or(Action::Theme(None), |t| Action::Theme(Some(t)))
-        }
-        other if other.starts_with("/motion") => {
-            Some(arg("/motion")).filter(|s| !s.is_empty()).map_or(Action::Motion(None), |m| Action::Motion(Some(m)))
-        }
+        other if other.starts_with("/theme") => Some(arg("/theme"))
+            .filter(|s| !s.is_empty())
+            .map_or(Action::Theme(None), |t| Action::Theme(Some(t))),
+        other if other.starts_with("/motion") => Some(arg("/motion"))
+            .filter(|s| !s.is_empty())
+            .map_or(Action::Motion(None), |m| Action::Motion(Some(m))),
         other if other.starts_with("/status") => Action::Status(arg("/status")),
         other if other.starts_with("/call ") => Action::Call(arg("/call ")),
         other if other.starts_with("/open ") => Action::OpenChat(arg("/open ")),
@@ -2254,7 +2268,14 @@ fn send(app: &mut App, ctx: &Ctx, text: String) {
     app.compose_mentions.clear();
     match (&ctx.client, channel) {
         (Some(client), Some(channel)) => {
-            spawn_post(client.clone(), ctx.tx.clone(), id, channel, reply_to, message);
+            spawn_post(
+                client.clone(),
+                ctx.tx.clone(),
+                id,
+                channel,
+                reply_to,
+                message,
+            );
         }
         (Some(client), None) => match quote {
             // The quote endpoint takes the body on its own, so a quoted
@@ -2395,12 +2416,7 @@ async fn upload_to(
     match target {
         Some(target) => {
             client
-                .upload_to_channel(
-                    &target.channel,
-                    target.reply_to.as_deref(),
-                    &files,
-                    message,
-                )
+                .upload_to_channel(&target.channel, target.reply_to.as_deref(), &files, message)
                 .await
         }
         None => client.upload_files(chat_id, &files, message).await,
@@ -2481,7 +2497,11 @@ fn send_new_chat(app: &mut App, ctx: &Ctx, text: String) {
 
 fn logout(app: &mut App, ctx: &Ctx) -> Result<()> {
     let Some(client) = &ctx.client else {
-        app.toast(ToastKind::Info, "Demo", "there is no account to sign out of");
+        app.toast(
+            ToastKind::Info,
+            "Demo",
+            "there is no account to sign out of",
+        );
         return Ok(());
     };
     client.sign_out()?;
@@ -2754,7 +2774,9 @@ fn toggle_pin(app: &mut App) {
         app.fail("select a chat first");
         return;
     };
-    let label = app.selected_chat().map_or_else(String::new, |c| app.label(c));
+    let label = app
+        .selected_chat()
+        .map_or_else(String::new, |c| app.label(c));
     if pinned {
         app.toast(ToastKind::Success, "Pinned", label);
     } else {
@@ -2782,7 +2804,11 @@ fn toggle_hidden(app: &mut App, ctx: &Ctx) {
         return;
     };
     if chat.is_channel() {
-        app.toast(ToastKind::Info, "Channels can't be hidden", "p pins the ones you use");
+        app.toast(
+            ToastKind::Info,
+            "Channels can't be hidden",
+            "p pins the ones you use",
+        );
         return;
     }
     let Some(me) = app.me.clone() else {
@@ -2813,7 +2839,11 @@ fn toggle_hidden(app: &mut App, ctx: &Ctx) {
             "it comes back when someone writes; f finds it, x shows it",
         );
     } else {
-        app.toast(ToastKind::Success, format!("{label} is back in the list"), "");
+        app.toast(
+            ToastKind::Success,
+            format!("{label} is back in the list"),
+            "",
+        );
     }
     if let (Some(client), Some(tenant)) = (&ctx.client, tenant) {
         let user = UserIdentity {
@@ -3059,7 +3089,11 @@ fn open_href(app: &mut App, href: &str) {
 /// Open the newest link on screen in the browser.
 fn open_link(app: &mut App) {
     let Some(href) = app.links.last().map(|link| link.href.clone()) else {
-        app.toast(ToastKind::Info, "No link on screen", "scroll to one and press o");
+        app.toast(
+            ToastKind::Info,
+            "No link on screen",
+            "scroll to one and press o",
+        );
         return;
     };
     open_href(app, &href);
@@ -3163,9 +3197,9 @@ fn wait_text(after: Duration) -> String {
 
 /// The ids held for a chat.
 fn held_ids(app: &App, chat_id: &str) -> HashSet<String> {
-    app.cache
-        .history(chat_id)
-        .map_or_else(HashSet::new, |h| h.messages.iter().map(|m| m.id.clone()).collect())
+    app.cache.history(chat_id).map_or_else(HashSet::new, |h| {
+        h.messages.iter().map(|m| m.id.clone()).collect()
+    })
 }
 
 /// A fresh chat list arrived.
@@ -3212,8 +3246,10 @@ fn messages_arrived(app: &mut App, chat_id: &str, page: MessagePage) {
                 app.new_below += added.len();
             }
             if !app.term_focused {
-                app.notifier
-                    .send("boomslang", &format!("{} new in the open chat", added.len()));
+                app.notifier.send(
+                    "boomslang",
+                    &format!("{} new in the open chat", added.len()),
+                );
             }
             app.freshen(added);
         }
@@ -3263,8 +3299,10 @@ fn delta_arrived(app: &mut App, round: DeltaRound) {
                 app.new_below += added.len();
             }
             if !app.term_focused {
-                app.notifier
-                    .send("boomslang", &format!("{} new in the open chat", added.len()));
+                app.notifier.send(
+                    "boomslang",
+                    &format!("{} new in the open chat", added.len()),
+                );
             }
             app.freshen(added);
         }
@@ -3309,7 +3347,11 @@ fn announce(app: &mut App, before: &HashMap<String, Option<Timestamp>>) {
     }
     if news.len() > 3 {
         let summary = format!("{} chats have new messages", news.len());
-        app.toast(ToastKind::Message, summary.clone(), "press n to jump to the next");
+        app.toast(
+            ToastKind::Message,
+            summary.clone(),
+            "press n to jump to the next",
+        );
         if !app.term_focused {
             app.notifier.send("boomslang", &summary);
         }
@@ -3569,11 +3611,22 @@ fn chat_created(app: &mut App, chat: &Chat, message: ChatMessage) {
 /// An error from a call that needs a permission the default sign-in does
 /// not ask for, with what to do about a refusal.
 fn needs_scope(err: &boomslang::error::Error, scope: &str, admin: bool) -> String {
-    let refused = matches!(err, boomslang::error::Error::Api { status: 403, code: _, message: _ });
+    let refused = matches!(
+        err,
+        boomslang::error::Error::Api {
+            status: 403,
+            code: _,
+            message: _
+        }
+    );
     if !refused {
         return describe(err);
     }
-    let consent = if admin { " (it needs an administrator's consent)" } else { "" };
+    let consent = if admin {
+        " (it needs an administrator's consent)"
+    } else {
+        ""
+    };
     format!(
         "{} — this needs the {scope} permission{consent}: add it to scopes under [auth] in config.toml, then run \"boomslang login\"",
         describe(err)
@@ -3643,11 +3696,7 @@ fn spawn_delta(
 
 /// Fetch the chat list, and the presence of the people in it when
 /// `presence` is true.
-fn spawn_refresh(
-    client: Arc<TeamsClient>,
-    tx: mpsc::UnboundedSender<AppEvent>,
-    presence: bool,
-) {
+fn spawn_refresh(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>, presence: bool) {
     tokio::spawn(async move {
         match client.chats().await {
             Ok(chats) => {
@@ -3679,11 +3728,7 @@ fn spawn_refresh(
 }
 
 /// Fetch the presence of the people in `ids`, and nothing else.
-fn spawn_presence(
-    client: Arc<TeamsClient>,
-    tx: mpsc::UnboundedSender<AppEvent>,
-    ids: Vec<String>,
-) {
+fn spawn_presence(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>, ids: Vec<String>) {
     tokio::spawn(async move {
         if ids.is_empty() {
             return;
@@ -3720,12 +3765,10 @@ fn spawn_messages(
                     message: message.clone(),
                     chat_id: Some(chat_id),
                 },
-                _ if channel.is_some() => {
-                    AppEvent::MessagesFailed(
-                        chat_id,
-                        needs_scope(&err, "ChannelMessage.Read.All", true),
-                    )
-                }
+                _ if channel.is_some() => AppEvent::MessagesFailed(
+                    chat_id,
+                    needs_scope(&err, "ChannelMessage.Read.All", true),
+                ),
                 _ => AppEvent::MessagesFailed(chat_id, describe(&err)),
             },
         };
@@ -3782,7 +3825,10 @@ fn spawn_post(
     message: OutgoingMessage,
 ) {
     tokio::spawn(async move {
-        let event = match client.post_to_channel(&channel, reply_to.as_deref(), &message).await {
+        let event = match client
+            .post_to_channel(&channel, reply_to.as_deref(), &message)
+            .await
+        {
             Ok(message) => AppEvent::Sent(outgoing, channel.channel_id, Box::new(message)),
             Err(err) => AppEvent::SendFailed(
                 outgoing,
@@ -3930,11 +3976,7 @@ fn spawn_leave(
     });
 }
 
-fn spawn_call(
-    client: Arc<TeamsClient>,
-    tx: mpsc::UnboundedSender<AppEvent>,
-    user_id: String,
-) {
+fn spawn_call(client: Arc<TeamsClient>, tx: mpsc::UnboundedSender<AppEvent>, user_id: String) {
     tokio::spawn(async move {
         match client.call_user(&user_id).await {
             Ok(call) => {
@@ -4011,14 +4053,8 @@ mod tests {
         app.overlay = Overlay::Status(StatusPicker::new(Some("Away"), None));
         // The cursor is moved, so the presence goes and the message does
         // not.
-        let _ = handle_status_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
-        );
-        let action = handle_status_key(
-            &mut app,
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        );
+        let _ = handle_status_key(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        let action = handle_status_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(
             action,
             Some(Action::SetStatus {
@@ -4109,7 +4145,9 @@ mod tests {
 
     #[test]
     fn theme_and_motion_commands_carry_their_choice() {
-        assert!(matches!(command_action("/theme synthwave"), Action::Theme(Some(t)) if t == "synthwave"));
+        assert!(
+            matches!(command_action("/theme synthwave"), Action::Theme(Some(t)) if t == "synthwave")
+        );
         assert!(matches!(command_action("/motion off"), Action::Motion(Some(m)) if m == "off"));
         assert!(matches!(command_action("/density"), Action::Density));
         assert!(matches!(command_action("/help"), Action::Help));
@@ -4123,7 +4161,11 @@ mod tests {
     /// pane.
     fn in_general() -> App {
         let mut app = boomslang::tui::demo::workspace();
-        let general = app.chats().iter().position(|c| c.id == "ch-general").unwrap_or(0);
+        let general = app
+            .chats()
+            .iter()
+            .position(|c| c.id == "ch-general")
+            .unwrap_or(0);
         app.select(general);
         app.focus = Focus::Messages;
         app
@@ -4154,7 +4196,10 @@ mod tests {
         let mut reply = boomslang::tui::demo::sent("me too", 7);
         reply.reply_to_id = Some("g2".into());
         let id = app.enqueue("ch-general".into(), "me too".into());
-        apply_event(&mut app, AppEvent::Sent(id, "ch-general".into(), Box::new(reply)));
+        apply_event(
+            &mut app,
+            AppEvent::Sent(id, "ch-general".into(), Box::new(reply)),
+        );
         let replies = app
             .cache
             .history("ch-general")
@@ -4162,7 +4207,12 @@ mod tests {
             .map_or(0, |m| m.replies.len());
         assert_eq!(replies, 3);
         // Not a new thread.
-        assert_eq!(app.cache.history("ch-general").map_or(0, |h| h.messages.len()), 3);
+        assert_eq!(
+            app.cache
+                .history("ch-general")
+                .map_or(0, |h| h.messages.len()),
+            3
+        );
     }
 
     #[test]
@@ -4180,7 +4230,11 @@ mod tests {
             delta_messages: false,
         };
         assert!(dispatch(Action::ToggleHidden, &ctx, &mut app).is_ok());
-        assert!(app.chats().iter().any(|c| c.id == "ch-general" && !c.is_hidden()));
+        assert!(
+            app.chats()
+                .iter()
+                .any(|c| c.id == "ch-general" && !c.is_hidden())
+        );
         assert!(dispatch(Action::AskLeave, &ctx, &mut app).is_ok());
         assert!(!app.overlay_is_open());
     }
@@ -4216,7 +4270,6 @@ mod tests {
         );
         app
     }
-
 
     #[test]
     fn a_wait_is_spelled_out_in_seconds_and_minutes() {
@@ -4284,7 +4337,10 @@ mod tests {
             members: vec![member("u2"), member("u1"), member("u2")],
             ..Chat::default()
         }];
-        assert_eq!(presence_ids(&chats), vec!["u1".to_string(), "u2".to_string()]);
+        assert_eq!(
+            presence_ids(&chats),
+            vec!["u1".to_string(), "u2".to_string()]
+        );
     }
 
     #[test]
@@ -4392,7 +4448,10 @@ mod tests {
         );
 
         assert_eq!(app.attachments.len(), 1);
-        assert_eq!(app.attachments.first().map(|f| f.name.clone()), Some("notes.txt".to_string()));
+        assert_eq!(
+            app.attachments.first().map(|f| f.name.clone()),
+            Some("notes.txt".to_string())
+        );
     }
 
     #[test]
@@ -4408,7 +4467,10 @@ mod tests {
         assert!(handle_key(&mut app, key(KeyCode::Char('x'))).is_none());
         assert!(app.overlay_is_open());
         let answer = handle_key(&mut app, key(KeyCode::Char('y')));
-        assert!(matches!(&answer, Some(Action::Leave(id)) if id == "alpha"), "{answer:?}");
+        assert!(
+            matches!(&answer, Some(Action::Leave(id)) if id == "alpha"),
+            "{answer:?}"
+        );
         assert!(!app.overlay_is_open());
     }
 
@@ -4665,10 +4727,7 @@ mod tests {
         // ...it glows, because it is new...
         assert!(app.fresh.contains_key("m1"), "{:?}", app.fresh);
         // ...and the cursor is kept for the next round.
-        assert_eq!(
-            app.cache.delta_cursor(),
-            Some("http://example.test/delta")
-        );
+        assert_eq!(app.cache.delta_cursor(), Some("http://example.test/delta"));
     }
 
     fn app_with_a_meeting_chat() -> App {
@@ -4777,7 +4836,10 @@ mod tests {
         handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
         handle_key(&mut app, key(KeyCode::Char('b')));
         let sent = handle_key(&mut app, key(KeyCode::Enter));
-        assert!(matches!(&sent, Some(Action::Send(text)) if text == "a\nb"), "{sent:?}");
+        assert!(
+            matches!(&sent, Some(Action::Send(text)) if text == "a\nb"),
+            "{sent:?}"
+        );
     }
 
     #[test]
@@ -4816,8 +4878,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_command_carries_its_target(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn a_call_command_carries_its_target() -> std::result::Result<(), Box<dyn std::error::Error>> {
         match command_action("/call abc-123") {
             Action::Call(user_id) => {
                 assert_eq!(user_id, "abc-123");
@@ -4828,8 +4889,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_command_carries_its_chat(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn an_open_command_carries_its_chat() -> std::result::Result<(), Box<dyn std::error::Error>> {
         match command_action("/open chat-1") {
             Action::OpenChat(id) => {
                 assert_eq!(id, "chat-1");
@@ -4988,7 +5048,10 @@ mod tests {
         let mut app = app_with_chats();
         let dir = std::env::temp_dir().join(format!("boomslang-main-{}", std::process::id()));
         assert!(std::fs::create_dir_all(&dir).is_ok(), "a folder");
-        assert!(std::fs::write(dir.join("notes.txt"), b"notes").is_ok(), "a file");
+        assert!(
+            std::fs::write(dir.join("notes.txt"), b"notes").is_ok(),
+            "a file"
+        );
         app.overlay = Overlay::Files(FileBrowser::new(&dir));
         // Past the folder above, onto the file.
         let _ = handle_key(&mut app, key(KeyCode::Down));
@@ -5058,7 +5121,10 @@ mod tests {
             size: 12,
         };
         let id = app.enqueue_files("alpha".into(), "here it is".into(), vec![file]);
-        apply_event(&mut app, AppEvent::SendFailed(id, "the service said no".into()));
+        apply_event(
+            &mut app,
+            AppEvent::SendFailed(id, "the service said no".into()),
+        );
 
         assert_eq!(app.compose.text(), "here it is");
         assert_eq!(app.attachments.len(), 1);

@@ -377,11 +377,7 @@ impl DelegatedSource {
     /// # Errors
     ///
     /// Returns [`Error::Auth`] when the directory refuses the code.
-    pub async fn exchange_code(
-        &self,
-        sign_in: &BrowserSignIn,
-        code: &str,
-    ) -> Result<AccessToken> {
+    pub async fn exchange_code(&self, sign_in: &BrowserSignIn, code: &str) -> Result<AccessToken> {
         let url = format!("{}/oauth2/v2.0/token", self.authority);
         let scope = qualified_scope(&self.scopes, self.audience.as_str());
         let resp = self
@@ -426,8 +422,11 @@ impl DelegatedSource {
                 .set_refresh_token(Some(Redacted::new(refresh)))?;
         }
 
-        let lifetime = parsed.expires_in.map_or(DEFAULT_TOKEN_LIFETIME, Duration::from_secs);
-        let expires_at = Timestamp::now() + SignedDuration::from_secs(lifetime.as_secs().cast_signed());
+        let lifetime = parsed
+            .expires_in
+            .map_or(DEFAULT_TOKEN_LIFETIME, Duration::from_secs);
+        let expires_at =
+            Timestamp::now() + SignedDuration::from_secs(lifetime.as_secs().cast_signed());
 
         Ok(AccessToken::new(
             Redacted::new(access_token),
@@ -464,9 +463,7 @@ impl DelegatedSource {
         if !status.is_success() {
             if parsed.error.as_deref() == Some("invalid_grant") {
                 self.refresh_tokens.set_refresh_token(None)?;
-                return Err(Error::Auth(
-                    "the session expired — run login again".into(),
-                ));
+                return Err(Error::Auth("the session expired — run login again".into()));
             }
             return Err(Error::Auth(describe_failure(
                 &parsed,

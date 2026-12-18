@@ -111,9 +111,9 @@ impl MentionPicker {
                 self.move_by(1);
                 MentionAction::None
             }
-            KeyCode::Enter => self
-                .selected()
-                .map_or(MentionAction::None, |person| MentionAction::Picked(person.clone())),
+            KeyCode::Enter => self.selected().map_or(MentionAction::None, |person| {
+                MentionAction::Picked(person.clone())
+            }),
             KeyCode::Esc => MentionAction::Cancelled,
             KeyCode::Backspace => {
                 self.query.pop();
@@ -183,7 +183,10 @@ mod tests {
     fn everyone_is_offered_to_begin_with() {
         let picker = MentionPicker::new(people());
         assert_eq!(picker.visible().len(), 3);
-        assert_eq!(picker.selected().map(|c| c.draft.name.clone()), Some("Steven Baker".to_string()));
+        assert_eq!(
+            picker.selected().map(|c| c.draft.name.clone()),
+            Some("Steven Baker".to_string())
+        );
     }
 
     #[test]
@@ -191,7 +194,11 @@ mod tests {
         let mut picker = MentionPicker::new(people());
         let _ = picker.update(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
         let _ = picker.update(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-        let names: Vec<String> = picker.visible().iter().map(|c| c.draft.name.clone()).collect();
+        let names: Vec<String> = picker
+            .visible()
+            .iter()
+            .map(|c| c.draft.name.clone())
+            .collect();
         assert!(names.contains(&"Bryel Smith".to_string()), "{names:?}");
         assert!(!names.contains(&"Mars Frederick".to_string()), "{names:?}");
     }
@@ -202,7 +209,11 @@ mod tests {
         for c in "sbaker".chars() {
             let _ = picker.update(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
-        let names: Vec<String> = picker.visible().iter().map(|c| c.draft.name.clone()).collect();
+        let names: Vec<String> = picker
+            .visible()
+            .iter()
+            .map(|c| c.draft.name.clone())
+            .collect();
         assert!(names.contains(&"Steven Baker".to_string()), "{names:?}");
     }
 
@@ -221,7 +232,11 @@ mod tests {
         let action = picker.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(
             action,
-            MentionAction::Picked(candidate("u2", "Bryel Smith", Some("bsmith@smartofficesinc.com")))
+            MentionAction::Picked(candidate(
+                "u2",
+                "Bryel Smith",
+                Some("bsmith@smartofficesinc.com")
+            ))
         );
     }
 

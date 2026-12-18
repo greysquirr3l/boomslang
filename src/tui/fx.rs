@@ -4,8 +4,8 @@
 //! Everything general — gradients, avatars, the flowing border, motion —
 //! comes from cornichon.
 
-use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use cornichon::Palette;
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use ratatui::style::Color;
 
 /// The colour of a presence state.
@@ -79,7 +79,7 @@ pub fn ago(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use jiff::{civil, SignedDuration};
+    use jiff::{SignedDuration, civil};
 
     use super::*;
 

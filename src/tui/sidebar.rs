@@ -44,7 +44,10 @@ fn highlighted(text: &str, hits: &[usize], style: Style, hit_style: Style) -> Ve
     for (i, ch) in text.chars().enumerate() {
         let hit = hits.binary_search(&i).is_ok();
         if hit != run_hit && !run.is_empty() {
-            spans.push(Span::styled(std::mem::take(&mut run), if run_hit { hit_style } else { style }));
+            spans.push(Span::styled(
+                std::mem::take(&mut run),
+                if run_hit { hit_style } else { style },
+            ));
         }
         run_hit = hit;
         run.push(ch);
@@ -80,7 +83,11 @@ fn preview(app: &App, chat: &Chat) -> (String, bool) {
         return (kind, true);
     };
     if last.is_event() {
-        return (last.event_text().unwrap_or_else(|| "chat event".to_string()), true);
+        return (
+            last.event_text()
+                .unwrap_or_else(|| "chat event".to_string()),
+            true,
+        );
     }
     let mut text = last.text().replace('\n', " ");
     if text.trim().is_empty() {
@@ -95,7 +102,11 @@ fn preview(app: &App, chat: &Chat) -> (String, bool) {
         String::new()
     } else {
         let author = last.author();
-        let first = author.split_whitespace().next().unwrap_or(&author).to_string();
+        let first = author
+            .split_whitespace()
+            .next()
+            .unwrap_or(&author)
+            .to_string();
         format!("{first}: ")
     };
     (format!("{who}{text}"), false)
@@ -115,10 +126,17 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         format!(" {chats} ")
     };
-    block = block.title_bottom(Line::from(Span::styled(
-        summary,
-        Style::default().fg(if unread > 0 { theme.accent2 } else { theme.faint }),
-    )).right_aligned());
+    block = block.title_bottom(
+        Line::from(Span::styled(
+            summary,
+            Style::default().fg(if unread > 0 {
+                theme.accent2
+            } else {
+                theme.faint
+            }),
+        ))
+        .right_aligned(),
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     app.chats_area = area;
@@ -132,7 +150,12 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
 
-    let list = Rect::new(inner.x, inner.y + 2, inner.width, inner.height.saturating_sub(2));
+    let list = Rect::new(
+        inner.x,
+        inner.y + 2,
+        inner.width,
+        inner.height.saturating_sub(2),
+    );
     let card_height: u16 = match app.density {
         Density::Cozy => 2,
         Density::Compact => 1,
@@ -173,8 +196,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let total: u16 = rows.iter().map(&height_of).sum();
     if total > list.height {
         let before: u16 = rows.iter().take(app.sidebar_offset).map(&height_of).sum();
-        let mut state = ScrollbarState::new(usize::from(total - list.height))
-            .position(usize::from(before));
+        let mut state =
+            ScrollbarState::new(usize::from(total - list.height)).position(usize::from(before));
         frame.render_stateful_widget(
             Scrollbar::new(ScrollbarOrientation::VerticalRight)
                 .begin_symbol(None)
@@ -235,10 +258,14 @@ fn layout(app: &App, visible: &[usize]) -> Vec<Row> {
 /// The first row to show so the selected card is on screen with its
 /// heading, without jumping the list about and without empty space at
 /// the bottom.
-fn scroll_to_selection(app: &App, rows: &[Row], height_of: &dyn Fn(&Row) -> u16, height: u16) -> usize {
-    let lines = |from: usize, to: usize| -> u16 {
-        rows.iter().take(to).skip(from).map(height_of).sum()
-    };
+fn scroll_to_selection(
+    app: &App,
+    rows: &[Row],
+    height_of: &dyn Fn(&Row) -> u16,
+    height: u16,
+) -> usize {
+    let lines =
+        |from: usize, to: usize| -> u16 { rows.iter().take(to).skip(from).map(height_of).sum() };
     let mut offset = app.sidebar_offset.min(rows.len().saturating_sub(1));
     if let Some(at) = rows.iter().position(|r| *r == Row::Card(app.selected)) {
         let top = if at > 0 && matches!(rows.get(at - 1), Some(Row::Heading(_))) {
@@ -271,7 +298,12 @@ fn heading(app: &App, name: &str, width: usize) -> Line<'static> {
             Span::styled(" ", Style::default()),
             Span::styled(arrow, Style::default().fg(theme.accent)),
             Span::styled(" ", Style::default()),
-            Span::styled(name, Style::default().fg(theme.faint).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                name,
+                Style::default()
+                    .fg(theme.faint)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(" ", Style::default()),
             Span::styled("─".repeat(rule), Style::default().fg(theme.line)),
         ],
@@ -287,7 +319,12 @@ fn search_line(app: &App, width: usize, no_match: bool) -> Line<'static> {
         return fill(
             vec![
                 Span::styled(" ⌕ ", Style::default().fg(theme.faint)),
-                Span::styled("search", Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC)),
+                Span::styled(
+                    "search",
+                    Style::default()
+                        .fg(theme.faint)
+                        .add_modifier(Modifier::ITALIC),
+                ),
                 Span::styled("  f", Style::default().fg(theme.line)),
             ],
             width,
@@ -297,7 +334,10 @@ fn search_line(app: &App, width: usize, no_match: bool) -> Line<'static> {
     let raised = Style::default().bg(theme.raised);
     let mut spans = vec![
         Span::styled(" ⌕ ", raised.fg(theme.accent)),
-        Span::styled(truncate(query, width.saturating_sub(5)), raised.fg(theme.text)),
+        Span::styled(
+            truncate(query, width.saturating_sub(5)),
+            raised.fg(theme.text),
+        ),
     ];
     if app.filter_editing && (app.t() * 2.0).fract() < 0.6 {
         spans.push(Span::styled("▏", raised.fg(theme.accent)));
@@ -309,7 +349,13 @@ fn search_line(app: &App, width: usize, no_match: bool) -> Line<'static> {
 }
 
 /// A chat's card: one line in compact density, two in cozy.
-fn card(app: &App, chat: &Chat, selected: bool, width: usize, now: Timestamp) -> Vec<Line<'static>> {
+fn card(
+    app: &App,
+    chat: &Chat,
+    selected: bool,
+    width: usize,
+    now: Timestamp,
+) -> Vec<Line<'static>> {
     let theme = app.theme;
     let count = app.unread_count(chat);
     let row_bg = if selected { theme.raised } else { theme.panel };
@@ -327,7 +373,15 @@ fn card(app: &App, chat: &Chat, selected: bool, width: usize, now: Timestamp) ->
     };
     let bar = Span::styled("▌", Style::default().fg(bar_color).bg(row_bg));
 
-    let mut lines = vec![name_line(app, chat, bar.clone(), base, selected, width, now)];
+    let mut lines = vec![name_line(
+        app,
+        chat,
+        bar.clone(),
+        base,
+        selected,
+        width,
+        now,
+    )];
     if app.density == Density::Cozy {
         lines.push(preview_line(app, chat, bar, base, count, width));
     }
@@ -351,15 +405,23 @@ fn name_line(
         .counterpart(app.me.as_deref())
         .and_then(|m| m.display_name.clone())
         .unwrap_or_else(|| label.clone());
-    let avatar = paint::avatar(&avatar_name, theme.person(&avatar_name), base.bg.unwrap_or(theme.panel));
+    let avatar = paint::avatar(
+        &avatar_name,
+        theme.person(&avatar_name),
+        base.bg.unwrap_or(theme.panel),
+    );
 
-    let mut when = chat.last_activity().map_or_else(String::new, |at| fx::short_time(at, now));
+    let mut when = chat
+        .last_activity()
+        .map_or_else(String::new, |at| fx::short_time(at, now));
     if app.is_pinned(chat) {
         when = format!("{PIN} {when}").trim_end().to_string();
     }
     if chat.is_hidden() {
         // Only a search shows a hidden chat; say why it is unusual.
-        when = format!("hidden · {when}").trim_end_matches([' ', '·']).to_string();
+        when = format!("hidden · {when}")
+            .trim_end_matches([' ', '·'])
+            .to_string();
     }
     let name_width = width.saturating_sub(1 + 1 + 4 + 1 + when.width() + 2);
     let name_style = if count > 0 {
@@ -369,7 +431,11 @@ fn name_line(
     } else {
         base.fg(theme.muted)
     };
-    let time_style = base.fg(if count > 0 { theme.accent2 } else { theme.faint });
+    let time_style = base.fg(if count > 0 {
+        theme.accent2
+    } else {
+        theme.faint
+    });
 
     let mut spans = vec![bar, Span::styled(" ", base)];
     spans.extend(avatar);
@@ -378,7 +444,9 @@ fn name_line(
         &truncate(&label, name_width),
         &app.filter_highlights(chat),
         name_style,
-        name_style.fg(theme.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        name_style
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
     ));
     let used: usize = spans.iter().map(|s| s.content.width()).sum();
     let gap = width.saturating_sub(used + when.width() + 1);
@@ -389,15 +457,31 @@ fn name_line(
 
 /// The second line of a cozy card: presence or kind, the last message,
 /// and the unread badge.
-fn preview_line(app: &App, chat: &Chat, bar: Span<'static>, base: Style, count: usize, width: usize) -> Line<'static> {
+fn preview_line(
+    app: &App,
+    chat: &Chat,
+    bar: Span<'static>,
+    base: Style,
+    count: usize,
+    width: usize,
+) -> Line<'static> {
     let theme = app.theme;
     let mentions_me = app.me.as_deref().is_some_and(|me| {
-        count > 0 && chat.last_message.as_ref().is_some_and(|m| m.mentions_user(me))
+        count > 0
+            && chat
+                .last_message
+                .as_ref()
+                .is_some_and(|m| m.mentions_user(me))
     });
     let (glyph, glyph_style) = match chat.conversation_type.as_deref() {
         Some("oneOnOne") => app.chat_presence(chat).map_or_else(
             || ("○", base.fg(theme.faint)),
-            |p| (fx::presence_glyph(&p), base.fg(fx::presence_color(&p, &theme))),
+            |p| {
+                (
+                    fx::presence_glyph(&p),
+                    base.fg(fx::presence_color(&p, &theme)),
+                )
+            },
         ),
         Some("meeting") => ("◷", base.fg(theme.info)),
         _ => ("#", base.fg(theme.faint)),
@@ -431,7 +515,11 @@ fn preview_line(app: &App, chat: &Chat, bar: Span<'static>, base: Style, count: 
         let used: usize = spans.iter().map(|s| s.content.width()).sum();
         let gap = width.saturating_sub(used + badge.width() + 1);
         spans.push(Span::styled(" ".repeat(gap), base));
-        let badge_bg = if mentions_me { theme.mention } else { theme.accent };
+        let badge_bg = if mentions_me {
+            theme.mention
+        } else {
+            theme.accent
+        };
         spans.push(Span::styled(
             badge,
             Style::default()
@@ -495,10 +583,7 @@ mod tests {
     fn a_click_on_a_heading_finds_the_section() {
         let mut app = App::default();
         app.sidebar_hits = vec![(3, 1, SidebarHit::Section("Chats".to_string()))];
-        assert_eq!(
-            hit(&app, 3),
-            Some(SidebarHit::Section("Chats".to_string()))
-        );
+        assert_eq!(hit(&app, 3), Some(SidebarHit::Section("Chats".to_string())));
         assert_eq!(hit(&app, 9), None);
     }
 
@@ -548,6 +633,9 @@ mod tests {
             .iter()
             .map(|s| (s.content.as_ref(), s.style == hit))
             .collect();
-        assert_eq!(parts, vec![("Z", true), ("oë ", false), ("Ö", true), ("rn", false)]);
+        assert_eq!(
+            parts,
+            vec![("Z", true), ("oë ", false), ("Ö", true), ("rn", false)]
+        );
     }
 }

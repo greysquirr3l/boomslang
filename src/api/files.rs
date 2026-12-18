@@ -16,9 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::channels::ChannelRef;
-use crate::api::chats::{
-    Attachment, ChatMessage, OutgoingBody, OutgoingMention, OutgoingMessage,
-};
+use crate::api::chats::{Attachment, ChatMessage, OutgoingBody, OutgoingMention, OutgoingMessage};
 use crate::api::graph::GraphClient;
 use crate::error::{Error, Result};
 
@@ -176,9 +174,9 @@ impl<'a> Files<'a> {
             // at: Graph says the web dav url of the file is the
             // content url of the attachment, for a chat and a channel
             // alike.
-            let content_url = item.web_dav_url.ok_or_else(|| {
-                Error::Config("the file has no address to be reached at".into())
-            })?;
+            let content_url = item
+                .web_dav_url
+                .ok_or_else(|| Error::Config("the file has no address to be reached at".into()))?;
             attachments.push(FileAttachment {
                 id,
                 content_type: "reference".into(),
@@ -207,11 +205,7 @@ impl<'a> Files<'a> {
     ///
     /// The folder is the one in the team's `SharePoint` library that
     /// backs the channel, and it says which drive it is in.
-    async fn channel_place(
-        &self,
-        channel: &ChannelRef,
-        reply_to: Option<&str>,
-    ) -> Result<Place> {
+    async fn channel_place(&self, channel: &ChannelRef, reply_to: Option<&str>) -> Result<Place> {
         let path = format!(
             "/teams/{}/channels/{}/filesFolder",
             channel.team_id, channel.channel_id
@@ -258,10 +252,7 @@ impl<'a> Files<'a> {
                     folder: serde_json::json!({}),
                     conflict_behaviour: "rename".to_string(),
                 };
-                let folder: Folder = self
-                    .graph
-                    .post("/me/drive/root/children", &body)
-                    .await?;
+                let folder: Folder = self.graph.post("/me/drive/root/children", &body).await?;
                 Ok(folder.id)
             }
             Err(err) => Err(err),
@@ -380,9 +371,7 @@ fn segment(name: &str) -> String {
     }
     // The url keeps a colon as it is, and a colon is what separates
     // the parts of the path, so it is escaped here.
-    url.path()
-        .trim_start_matches('/')
-        .replace(':', "%3A")
+    url.path().trim_start_matches('/').replace(':', "%3A")
 }
 
 /// The body of a message that carries files.
@@ -478,14 +467,15 @@ mod tests {
                         let answer = routes
                             .iter()
                             .find(|(pattern, _)| {
-                                pattern
-                                    .split_once(' ')
-                                    .is_some_and(|(verb, prefix)| {
-                                        verb == method && path.starts_with(prefix)
-                                    })
+                                pattern.split_once(' ').is_some_and(|(verb, prefix)| {
+                                    verb == method && path.starts_with(prefix)
+                                })
                             })
                             .map_or_else(
-                                || r#"{"error":{"code":"notFound","message":"no route"}}"#.to_string(),
+                                || {
+                                    r#"{"error":{"code":"notFound","message":"no route"}}"#
+                                        .to_string()
+                                },
                                 |(_, body)| body.clone(),
                             );
                         let response = format!(
@@ -503,7 +493,9 @@ mod tests {
 
     /// Locks a mutex, taking the poison rather than panicking.
     fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-        mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The body of a recorded request, as json.
@@ -513,12 +505,9 @@ mod tests {
     /// Reading it as json is what lets the test see the body of the
     /// message as it is, rather than as the json of it.
     fn body_of(request: &str) -> serde_json::Value {
-        let body = request
-            .split_once("\r\n\r\n")
-            .map_or("", |(_, body)| body);
+        let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
         serde_json::from_str(body).unwrap_or(serde_json::Value::Null)
     }
-
 
     #[test]
     fn the_id_of_an_attachment_is_the_one_in_the_tag() {
@@ -542,7 +531,8 @@ mod tests {
             r#"{"value":[{"id":"a1","name":"notes.txt","contentType":"text/plain","@microsoft.graph.downloadUrl":"https://example.com/f"}]}"#,
         );
         let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
-        let files = block_on(Files::new(&graph).attachments("c1", "m1")).or_die("the files are read");
+        let files =
+            block_on(Files::new(&graph).attachments("c1", "m1")).or_die("the files are read");
 
         assert_eq!(files.len(), 1);
         let file = files.first().or_die("a file");
@@ -659,7 +649,10 @@ mod tests {
             mentions: Vec::new(),
         };
         let body = body_with_files(&message, &attachments);
-        assert!(body.content.contains("<at id=\"0\">Grace Hopper</at>"), "{body:?}");
+        assert!(
+            body.content.contains("<at id=\"0\">Grace Hopper</at>"),
+            "{body:?}"
+        );
         assert!(body.content.starts_with("<attachment id="), "{body:?}");
     }
 
@@ -783,10 +776,9 @@ mod tests {
             },
             mentions: Vec::new(),
         };
-        let message = block_on(
-            Files::new(&graph).upload_to_channel(&channel(), None, &files, &words),
-        )
-        .or_die("the files are sent");
+        let message =
+            block_on(Files::new(&graph).upload_to_channel(&channel(), None, &files, &words))
+                .or_die("the files are sent");
 
         assert_eq!(message.id, "m1");
 
@@ -857,9 +849,12 @@ mod tests {
             },
             mentions: Vec::new(),
         };
-        let message = block_on(
-            Files::new(&graph).upload_to_channel(&channel(), Some("root1"), &files, &words),
-        )
+        let message = block_on(Files::new(&graph).upload_to_channel(
+            &channel(),
+            Some("root1"),
+            &files,
+            &words,
+        ))
         .or_die("the files are sent");
 
         assert_eq!(message.id, "m2");
@@ -881,16 +876,18 @@ mod tests {
         let graph = GraphClient::new(base, Arc::new(Always)).or_die("a client");
         // The folder says nothing about its drive, so the team's own
         // library is the one that is used.
-        let error = block_on(
-            Files::new(&graph)
-                .upload_to_channel(&channel(), None, &[], &OutgoingMessage {
-                    body: OutgoingBody {
-                        content_type: None,
-                        content: "hi".to_string(),
-                    },
-                    mentions: Vec::new(),
-                }),
-        );
+        let error = block_on(Files::new(&graph).upload_to_channel(
+            &channel(),
+            None,
+            &[],
+            &OutgoingMessage {
+                body: OutgoingBody {
+                    content_type: None,
+                    content: "hi".to_string(),
+                },
+                mentions: Vec::new(),
+            },
+        ));
         assert!(error.is_err(), "the post should have been refused");
     }
 

@@ -13,10 +13,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use boomslang::tui::app::App;
-use cornichon::ToastKind;
-use cornichon::Motion;
 use boomslang::tui::theme::THEMES;
+use cornichon::Motion;
 use cornichon::Palette;
+use cornichon::ToastKind;
 use cornichon::domain::color::rgb;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -28,7 +28,8 @@ const HEIGHT: u16 = 40;
 fn demo() -> App {
     let mut app = boomslang::tui::demo::workspace();
     app.motion = Motion::Reduced;
-    app.compose.set("Rollback plan: snapshot, flip the flag, drain 🚀");
+    app.compose
+        .set("Rollback plan: snapshot, flip the flag, drain 🚀");
     app
 }
 
@@ -43,7 +44,9 @@ fn hex(color: Color, fallback: &str) -> String {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The buffer as an SVG, one rect per background run and one text per
@@ -68,7 +71,10 @@ fn svg(buf: &Buffer, theme: &Palette) -> String {
             };
             let color = hex(cell.bg, &bg_default);
             let start = x;
-            while buf.cell((x, y)).is_some_and(|c| hex(c.bg, &bg_default) == color) {
+            while buf
+                .cell((x, y))
+                .is_some_and(|c| hex(c.bg, &bg_default) == color)
+            {
                 x += 1;
             }
             if color != bg_default {
@@ -91,8 +97,16 @@ fn svg(buf: &Buffer, theme: &Palette) -> String {
                 continue;
             }
             let fill = hex(cell.fg, &fg_default);
-            let weight = if cell.modifier.contains(Modifier::BOLD) { r#" font-weight="bold""# } else { "" };
-            let style = if cell.modifier.contains(Modifier::ITALIC) { r#" font-style="italic""# } else { "" };
+            let weight = if cell.modifier.contains(Modifier::BOLD) {
+                r#" font-weight="bold""#
+            } else {
+                ""
+            };
+            let style = if cell.modifier.contains(Modifier::ITALIC) {
+                r#" font-style="italic""#
+            } else {
+                ""
+            };
             let deco = if cell.modifier.contains(Modifier::UNDERLINED) {
                 r#" text-decoration="underline""#
             } else if cell.modifier.contains(Modifier::CROSSED_OUT) {
@@ -160,7 +174,11 @@ fn main() -> std::io::Result<()> {
             .checked_sub(Duration::from_millis(1700))
             .unwrap_or_else(Instant::now);
         if theme.name == "boomslang" {
-            app.toast(ToastKind::Message, "Ada Lovelace", "can you review my PR before lunch?");
+            app.toast(
+                ToastKind::Message,
+                "Ada Lovelace",
+                "can you review my PR before lunch?",
+            );
             // Past its slide-in, so it sits where it settles.
             if let Some(toast) = app.toasts.toasts_mut().last_mut() {
                 toast.born = Instant::now()

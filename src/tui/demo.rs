@@ -60,15 +60,30 @@ const SAM: (&str, &str) = (ME, "Sam Rivera");
 
 /// The Platform Guild conversation, oldest first: one of every kind of
 /// message the client draws.
+#[allow(clippy::too_many_lines)]
 fn conversation(now: Timestamp) -> Vec<ChatMessage> {
     let ago = |minutes: i64| now - SignedDuration::from_secs(minutes * 60);
     let (ada, grace, linus, me) = (ADA, GRACE, LINUS, SAM);
 
-    let mut react = message("m5", grace, ago(31), "<p>Shipped it 🚀 the canary is green across all three regions</p>");
+    let mut react = message(
+        "m5",
+        grace,
+        ago(31),
+        "<p>Shipped it 🚀 the canary is green across all three regions</p>",
+    );
     react.reactions = vec![
-        Reaction { reaction_type: Some("like".into()), user: Some(user("u-ada", "Ada Lovelace")) },
-        Reaction { reaction_type: Some("like".into()), user: Some(user(ME, "Sam Rivera")) },
-        Reaction { reaction_type: Some("heart".into()), user: Some(user("u-linus", "Linus Okafor")) },
+        Reaction {
+            reaction_type: Some("like".into()),
+            user: Some(user("u-ada", "Ada Lovelace")),
+        },
+        Reaction {
+            reaction_type: Some("like".into()),
+            user: Some(user(ME, "Sam Rivera")),
+        },
+        Reaction {
+            reaction_type: Some("heart".into()),
+            user: Some(user("u-linus", "Linus Okafor")),
+        },
     ];
     let mut reply = message(
         "m7",
@@ -98,7 +113,12 @@ fn conversation(now: Timestamp) -> Vec<ChatMessage> {
             ..Attachment::default()
         },
     ];
-    let mut urgent = message("m9", ada, ago(3), "<p>Heads up: the <b>cert on the edge proxy</b> expires <i>tonight</i>.</p>");
+    let mut urgent = message(
+        "m9",
+        ada,
+        ago(3),
+        "<p>Heads up: the <b>cert on the edge proxy</b> expires <i>tonight</i>.</p>",
+    );
     urgent.importance = Some("urgent".into());
     let mut call = ChatMessage {
         id: "m6".into(),
@@ -112,13 +132,38 @@ fn conversation(now: Timestamp) -> Vec<ChatMessage> {
     }));
 
     vec![
-        message("m1", ada, now - SignedDuration::from_secs(26 * 3600), "<p>Morning all — migration dry run starts at ten.</p>"),
-        message("m2", grace, ago(48), "<p>Dry run finished. Two warnings, both cosmetic.</p>"),
-        message("m3", me, ago(46), "<p>Nice. I'll fold the fixes into the release branch :)</p>"),
-        message("m4", me, ago(45), "<pre><code>git switch release/2.4\ncargo test --workspace</code></pre>"),
+        message(
+            "m1",
+            ada,
+            now - SignedDuration::from_secs(26 * 3600),
+            "<p>Morning all — migration dry run starts at ten.</p>",
+        ),
+        message(
+            "m2",
+            grace,
+            ago(48),
+            "<p>Dry run finished. Two warnings, both cosmetic.</p>",
+        ),
+        message(
+            "m3",
+            me,
+            ago(46),
+            "<p>Nice. I'll fold the fixes into the release branch :)</p>",
+        ),
+        message(
+            "m4",
+            me,
+            ago(45),
+            "<pre><code>git switch release/2.4\ncargo test --workspace</code></pre>",
+        ),
         react,
         call,
-        message("m8", me, ago(8), "<p>On it — will post the plan here within the hour.</p>"),
+        message(
+            "m8",
+            me,
+            ago(8),
+            "<p>On it — will post the plan here within the hour.</p>",
+        ),
         reply,
         urgent,
     ]
@@ -126,6 +171,7 @@ fn conversation(now: Timestamp) -> Vec<ChatMessage> {
 
 /// The chat list, newest first, with `last` as the Platform Guild's
 /// latest message.
+#[allow(clippy::too_many_lines)]
 fn chat_list(now: Timestamp, last: Option<ChatMessage>) -> Vec<Chat> {
     let ago = |minutes: i64| now - SignedDuration::from_secs(minutes * 60);
     let (ada, grace, linus, me) = (ADA, GRACE, LINUS, SAM);
@@ -134,10 +180,18 @@ fn chat_list(now: Timestamp, last: Option<ChatMessage>) -> Vec<Chat> {
         id: "c-platform".into(),
         topic: Some("Platform Guild".into()),
         conversation_type: Some("group".into()),
-        members: vec![member("u-ada", ada.1), member("u-grace", grace.1), member("u-linus", linus.1), member(ME, me.1)],
+        members: vec![
+            member("u-ada", ada.1),
+            member("u-grace", grace.1),
+            member("u-linus", linus.1),
+            member(ME, me.1),
+        ],
         last_message: last,
         last_updated: Some(ago(3)),
-        viewpoint: Some(Viewpoint { last_read: Some(ago(20)), is_hidden: false }),
+        viewpoint: Some(Viewpoint {
+            last_read: Some(ago(20)),
+            is_hidden: false,
+        }),
         tenant_id: None,
         channel: None,
     };
@@ -146,34 +200,87 @@ fn chat_list(now: Timestamp, last: Option<ChatMessage>) -> Vec<Chat> {
         topic: None,
         conversation_type: Some("oneOnOne".into()),
         members: vec![member(uid, name), member(ME, me.1)],
-        last_message: Some(message(&format!("{id}-last"), (uid, name), ago(minutes), text)),
+        last_message: Some(message(
+            &format!("{id}-last"),
+            (uid, name),
+            ago(minutes),
+            text,
+        )),
         last_updated: Some(ago(minutes)),
-        viewpoint: Some(Viewpoint { last_read: Some(ago(read)), is_hidden: false }),
+        viewpoint: Some(Viewpoint {
+            last_read: Some(ago(read)),
+            is_hidden: false,
+        }),
         tenant_id: None,
         channel: None,
     };
-    let group = |id: &str, topic: &str, kind: &str, minutes: i64, from: (&str, &str), text: &str| Chat {
-        id: id.into(),
-        topic: Some(topic.into()),
-        conversation_type: Some(kind.into()),
-        members: vec![member(from.0, from.1), member(ME, me.1)],
-        last_message: Some(message(&format!("{id}-last"), from, ago(minutes), text)),
-        last_updated: Some(ago(minutes)),
-        viewpoint: Some(Viewpoint { last_read: Some(ago(minutes - 1)), is_hidden: false }),
-        tenant_id: None,
-        channel: None,
-    };
+    let group =
+        |id: &str, topic: &str, kind: &str, minutes: i64, from: (&str, &str), text: &str| Chat {
+            id: id.into(),
+            topic: Some(topic.into()),
+            conversation_type: Some(kind.into()),
+            members: vec![member(from.0, from.1), member(ME, me.1)],
+            last_message: Some(message(&format!("{id}-last"), from, ago(minutes), text)),
+            last_updated: Some(ago(minutes)),
+            viewpoint: Some(Viewpoint {
+                last_read: Some(ago(minutes - 1)),
+                is_hidden: false,
+            }),
+            tenant_id: None,
+            channel: None,
+        };
 
     vec![
         platform,
-        one("c-ada", ada, 6, "<p>can you review my PR before lunch?</p>", 30),
-        group("c-design", "Design Crit", "group", 40, grace, "<p>new mocks are up in figma</p>"),
+        one(
+            "c-ada",
+            ada,
+            6,
+            "<p>can you review my PR before lunch?</p>",
+            30,
+        ),
+        group(
+            "c-design",
+            "Design Crit",
+            "group",
+            40,
+            grace,
+            "<p>new mocks are up in figma</p>",
+        ),
         one("c-linus", linus, 95, "<p>thanks, that fixed it 🙏</p>", 0),
-        group("c-standup", "Daily Standup", "meeting", 180, linus, "<p>notes posted</p>"),
-        group("c-oncall", "On-call Rotation", "group", 600, ada, "<p>swap with me next week?</p>"),
+        group(
+            "c-standup",
+            "Daily Standup",
+            "meeting",
+            180,
+            linus,
+            "<p>notes posted</p>",
+        ),
+        group(
+            "c-oncall",
+            "On-call Rotation",
+            "group",
+            600,
+            ada,
+            "<p>swap with me next week?</p>",
+        ),
         one("c-grace", grace, 1500, "<p>see you at the offsite</p>", 0),
-        group("c-coffee", "Coffee ☕", "group", 3000, grace, "<p>the new grinder is in</p>"),
-        group("c-infra", "Infra Budget Q3", "meeting", 9000, linus, "<p>approved</p>"),
+        group(
+            "c-coffee",
+            "Coffee ☕",
+            "group",
+            3000,
+            grace,
+            "<p>the new grinder is in</p>",
+        ),
+        group(
+            "c-infra",
+            "Infra Budget Q3",
+            "meeting",
+            9000,
+            linus,
+            "<p>approved</p>",
+        ),
     ]
 }
 
@@ -213,21 +320,60 @@ fn general(now: Timestamp) -> Vec<ChatMessage> {
         m.reply_to_id = Some(root.into());
         m
     };
-    let mut launch = message("g1", GRACE, ago(300), "<p>2.4 is out to the canary ring. Shout here if anything looks off.</p>");
+    let mut launch = message(
+        "g1",
+        GRACE,
+        ago(300),
+        "<p>2.4 is out to the canary ring. Shout here if anything looks off.</p>",
+    );
     launch.subject = Some("Release 2.4".into());
     launch.replies = vec![
-        reply("g1-1", ADA, 280, "<p>Dashboards look clean from here.</p>", "g1"),
-        reply("g1-2", LINUS, 250, "<p>p99 latency is down 12% 🎉</p>", "g1"),
-        reply("g1-3", SAM, 230, "<p>Promoting to the next ring after lunch.</p>", "g1"),
-        reply("g1-4", GRACE, 60, "<p>All rings green. Closing this out.</p>", "g1"),
+        reply(
+            "g1-1",
+            ADA,
+            280,
+            "<p>Dashboards look clean from here.</p>",
+            "g1",
+        ),
+        reply(
+            "g1-2",
+            LINUS,
+            250,
+            "<p>p99 latency is down 12% 🎉</p>",
+            "g1",
+        ),
+        reply(
+            "g1-3",
+            SAM,
+            230,
+            "<p>Promoting to the next ring after lunch.</p>",
+            "g1",
+        ),
+        reply(
+            "g1-4",
+            GRACE,
+            60,
+            "<p>All rings green. Closing this out.</p>",
+            "g1",
+        ),
     ];
-    let mut offsite = message("g2", LINUS, ago(90), "<p>Who's in for the offsite on the 18th? Reply here so I can book the room.</p>");
+    let mut offsite = message(
+        "g2",
+        LINUS,
+        ago(90),
+        "<p>Who's in for the offsite on the 18th? Reply here so I can book the room.</p>",
+    );
     offsite.subject = Some("Offsite".into());
     offsite.replies = vec![
         reply("g2-1", ADA, 85, "<p>In!</p>", "g2"),
         reply("g2-2", GRACE, 70, "<p>Count me in.</p>", "g2"),
     ];
-    let question = message("g3", ADA, ago(15), "<p>Is anyone else seeing slow CI on the monorepo today?</p>");
+    let question = message(
+        "g3",
+        ADA,
+        ago(15),
+        "<p>Is anyone else seeing slow CI on the monorepo today?</p>",
+    );
     vec![question, offsite, launch]
 }
 
@@ -267,7 +413,10 @@ pub fn workspace() -> App {
     app.selected = 0;
     app.focus = Focus::Messages;
     app.last_sync = Some(Instant::now());
-    app.divider = Some(("c-platform".into(), now - SignedDuration::from_secs(20 * 60)));
+    app.divider = Some((
+        "c-platform".into(),
+        now - SignedDuration::from_secs(20 * 60),
+    ));
     app.status = "9 chats".into();
     for (id, status) in [
         ("u-ada", "Available"),
@@ -282,12 +431,36 @@ pub fn workspace() -> App {
 
 /// Lines the demo's people say, in turn.
 const SCRIPT: &[(&str, &str, &str)] = &[
-    ("c-ada", "u-ada", "<p>PR is up — <b>small</b> one, promise 🙏</p>"),
-    ("c-platform", "u-grace", "<p>Cert renewed. Expiry is now <i>next</i> December 🎉</p>"),
-    ("c-design", "u-grace", "<p>Dark mode mocks are in. Opinions welcome!</p>"),
-    ("c-linus", "u-linus", "<p>Lunch? The ramen place has a new menu 🍜</p>"),
-    ("c-platform", "u-ada", r#"<p>Runbook updated: <a href="https://example.com/runbook">example.com/runbook</a></p>"#),
-    ("c-oncall", "u-ada", "<p>Pager was quiet overnight. Handing over clean.</p>"),
+    (
+        "c-ada",
+        "u-ada",
+        "<p>PR is up — <b>small</b> one, promise 🙏</p>",
+    ),
+    (
+        "c-platform",
+        "u-grace",
+        "<p>Cert renewed. Expiry is now <i>next</i> December 🎉</p>",
+    ),
+    (
+        "c-design",
+        "u-grace",
+        "<p>Dark mode mocks are in. Opinions welcome!</p>",
+    ),
+    (
+        "c-linus",
+        "u-linus",
+        "<p>Lunch? The ramen place has a new menu 🍜</p>",
+    ),
+    (
+        "c-platform",
+        "u-ada",
+        r#"<p>Runbook updated: <a href="https://example.com/runbook">example.com/runbook</a></p>"#,
+    ),
+    (
+        "c-oncall",
+        "u-ada",
+        "<p>Pager was quiet overnight. Handing over clean.</p>",
+    ),
 ];
 
 /// The display name of a demo person.
@@ -316,10 +489,9 @@ pub fn incoming(app: &App, step: usize) -> Option<(Vec<Chat>, String, MessagePag
     chat.last_message = Some(new.clone());
     chat.last_updated = Some(now);
 
-    let mut page: Vec<ChatMessage> = app
-        .cache
-        .history(chat_id)
-        .map_or_else(Vec::new, |h| h.messages.iter().rev().take(20).cloned().collect());
+    let mut page: Vec<ChatMessage> = app.cache.history(chat_id).map_or_else(Vec::new, |h| {
+        h.messages.iter().rev().take(20).cloned().collect()
+    });
     page.insert(0, new);
     Some((
         chats,
@@ -356,7 +528,12 @@ pub fn sent(text: &str, step: u64) -> ChatMessage {
         html.push_str(&line.replace('&', "&amp;").replace('<', "&lt;"));
         html.push_str("</p>");
     }
-    message(&format!("sent-{step}"), (ME, name_of(ME)), Timestamp::now(), &html)
+    message(
+        &format!("sent-{step}"),
+        (ME, name_of(ME)),
+        Timestamp::now(),
+        &html,
+    )
 }
 
 #[cfg(test)]
@@ -375,10 +552,9 @@ mod tests {
     #[test]
     fn the_general_channel_has_threads_in_posting_order() {
         let app = workspace();
-        let roots: Vec<&str> = app
-            .cache
-            .history("ch-general")
-            .map_or_else(Vec::new, |h| h.messages.iter().map(|m| m.id.as_str()).collect());
+        let roots: Vec<&str> = app.cache.history("ch-general").map_or_else(Vec::new, |h| {
+            h.messages.iter().map(|m| m.id.as_str()).collect()
+        });
         assert_eq!(roots, ["g1", "g2", "g3"]);
     }
 
@@ -391,10 +567,18 @@ mod tests {
             .filter_map(|i| app.chats().get(*i).map(|c| app.section(c)))
             .collect();
         assert_eq!(sections.first().map(String::as_str), Some("Chats"));
-        assert_eq!(sections.last().map(String::as_str), Some("Platform Engineering"));
+        assert_eq!(
+            sections.last().map(String::as_str),
+            Some("Platform Engineering")
+        );
         // A chat poll keeps the channels.
         let mut app = app;
-        let chats: Vec<_> = app.chats().iter().filter(|c| !c.is_channel()).cloned().collect();
+        let chats: Vec<_> = app
+            .chats()
+            .iter()
+            .filter(|c| !c.is_channel())
+            .cloned()
+            .collect();
         app.set_chat_list(chats);
         assert_eq!(app.chats().iter().filter(|c| c.is_channel()).count(), 3);
     }

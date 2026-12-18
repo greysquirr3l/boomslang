@@ -9,7 +9,6 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use cornichon::adapters::ratatui::bubble::{Bubble, BubbleRow, Side};
 use cornichon::adapters::ratatui::paint;
 use cornichon::adapters::ratatui::rich::styled_rows;
@@ -18,6 +17,7 @@ use cornichon::domain::motion::ease_out_cubic;
 use cornichon::domain::rich::{self, RichLine};
 use cornichon::domain::text::truncate;
 use cornichon::{ColorDepth, Density, Motion, Palette};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -148,7 +148,10 @@ fn quote_rows(message: &ChatMessage, theme: &Palette, width: usize, bg: Color) -
         ),
         links: Vec::new(),
     }];
-    let wrapped = rich::wrap(&RichLine::plain(quote.preview), width.saturating_sub(2).max(4));
+    let wrapped = rich::wrap(
+        &RichLine::plain(quote.preview),
+        width.saturating_sub(2).max(4),
+    );
     let shown = wrapped.len().min(2);
     for (i, segs) in wrapped.into_iter().take(2).enumerate() {
         let mut text: String = segs.iter().map(|s| s.text.as_str()).collect();
@@ -156,7 +159,10 @@ fn quote_rows(message: &ChatMessage, theme: &Palette, width: usize, bg: Color) -
             text.push('…');
         }
         rows.push(Row {
-            row: BubbleRow::new(vec![Span::styled("▎ ", bar), Span::styled(text, quoted)], bg),
+            row: BubbleRow::new(
+                vec![Span::styled("▎ ", bar), Span::styled(text, quoted)],
+                bg,
+            ),
             links: Vec::new(),
         });
     }
@@ -164,7 +170,12 @@ fn quote_rows(message: &ChatMessage, theme: &Palette, width: usize, bg: Color) -
 }
 
 /// Reactions as a row of chips.
-fn reaction_row(message: &ChatMessage, theme: &Palette, me: Option<&str>, bg: Color) -> Option<Row> {
+fn reaction_row(
+    message: &ChatMessage,
+    theme: &Palette,
+    me: Option<&str>,
+    bg: Color,
+) -> Option<Row> {
     let reactions = message.reaction_summary(me);
     if reactions.is_empty() {
         return None;
@@ -201,7 +212,11 @@ fn message_rows(message: &ChatMessage, view: &View<'_>, width: usize, bg: Color)
         .add_modifier(Modifier::ITALIC);
 
     if message.deleted_at.is_some() {
-        return vec![Row::plain("⊘ this message was deleted".into(), muted_italic, bg)];
+        return vec![Row::plain(
+            "⊘ this message was deleted".into(),
+            muted_italic,
+            bg,
+        )];
     }
 
     let mut rows = quote_rows(message, theme, width, bg);
@@ -434,7 +449,10 @@ fn day_rule(day: Date, view: &View<'_>) -> Vec<Span<'static>> {
             .map(|i| {
                 #[allow(clippy::cast_precision_loss)]
                 let x = i as f32 / width.max(1) as f32;
-                Span::styled("─", Style::default().fg(mix(theme.panel, theme.gradient_at(x), 0.55)))
+                Span::styled(
+                    "─",
+                    Style::default().fg(mix(theme.panel, theme.gradient_at(x), 0.55)),
+                )
             })
             .collect()
     };
@@ -465,7 +483,10 @@ fn centered_pill(text: &str, view: &View<'_>, fg: Color, bg: Color) -> Vec<Span<
 fn header_badges(group: &[&ChatMessage], view: &View<'_>) -> Vec<Span<'static>> {
     let theme = view.theme;
     let mut spans = Vec::new();
-    if group.iter().any(|m| m.importance.as_deref() == Some("urgent")) {
+    if group
+        .iter()
+        .any(|m| m.importance.as_deref() == Some("urgent"))
+    {
         spans.push(Span::raw(" "));
         spans.push(Span::styled(
             " ‼ URGENT ",
@@ -535,7 +556,10 @@ fn group_header(
         spans.push(Span::styled("you", name_style));
         spans.push(Span::raw(" "));
         if spans_width(&spans) > view.width {
-            spans = vec![Span::styled(truncate(&format!("{when} you "), view.width), name_style)];
+            spans = vec![Span::styled(
+                truncate(&format!("{when} you "), view.width),
+                name_style,
+            )];
         }
         let pad = view.width.saturating_sub(spans_width(&spans));
         spans.insert(0, Span::raw(" ".repeat(pad)));
@@ -554,7 +578,10 @@ fn group_header(
             spans.extend(badges);
         }
         if spans_width(&spans) > view.width {
-            spans = vec![Span::styled(truncate(&first.author(), view.width), name_style)];
+            spans = vec![Span::styled(
+                truncate(&first.author(), view.width),
+                name_style,
+            )];
         }
         spans
     }
@@ -690,7 +717,12 @@ fn draw_pending(out: &mut Rendered, text: &str, waited: f32, view: &View<'_>) {
     let pad = view.width.saturating_sub(status.width() + 1);
     out.push(vec![
         Span::raw(" ".repeat(pad)),
-        Span::styled(status, Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC)),
+        Span::styled(
+            status,
+            Style::default()
+                .fg(theme.faint)
+                .add_modifier(Modifier::ITALIC),
+        ),
     ]);
 }
 
@@ -699,7 +731,11 @@ fn draw_pending(out: &mut Rendered, text: &str, waited: f32, view: &View<'_>) {
 fn skeleton(out: &mut Rendered, view: &View<'_>) {
     let theme = view.theme;
     let w = view.width;
-    let t = if view.motion.transitions() { view.t } else { 0.0 };
+    let t = if view.motion.transitions() {
+        view.t
+    } else {
+        0.0
+    };
     let shapes: [(bool, usize, usize); 6] = [
         (false, 3, 2),
         (true, 2, 1),
@@ -757,12 +793,23 @@ fn top_line(out: &mut Rendered, history: &History, view: &View<'_>) {
     let pad = view.width.saturating_sub(top.width()) / 2;
     if history.older == Older::Done && !view.loading_older {
         let mut spans = vec![Span::raw(" ".repeat(pad))];
-        spans.extend(paint::gradient_text(&top, view.theme, 0.0, None, Modifier::ITALIC));
+        spans.extend(paint::gradient_text(
+            &top,
+            view.theme,
+            0.0,
+            None,
+            Modifier::ITALIC,
+        ));
         out.push(spans);
     } else {
         out.push(vec![
             Span::raw(" ".repeat(pad)),
-            Span::styled(top, Style::default().fg(view.theme.muted).add_modifier(Modifier::ITALIC)),
+            Span::styled(
+                top,
+                Style::default()
+                    .fg(view.theme.muted)
+                    .add_modifier(Modifier::ITALIC),
+            ),
         ]);
     }
 }
@@ -786,7 +833,12 @@ fn new_rule(view: &View<'_>) -> Vec<Span<'static>> {
 
 /// The run of messages from `start` that share one bubble: the same
 /// author, close together, on one day, and not across the unread rule.
-fn gather<'m>(messages: &'m [ChatMessage], start: usize, view: &View<'_>, divider_drawn: bool) -> Vec<&'m ChatMessage> {
+fn gather<'m>(
+    messages: &'m [ChatMessage],
+    start: usize,
+    view: &View<'_>,
+    divider_drawn: bool,
+) -> Vec<&'m ChatMessage> {
     let Some(first) = messages.get(start) else {
         return Vec::new();
     };
@@ -794,7 +846,8 @@ fn gather<'m>(messages: &'m [ChatMessage], start: usize, view: &View<'_>, divide
     let mut group = vec![first];
     let mut last_at = first.created_at;
     for next in messages.iter().skip(start + 1) {
-        let same_author = !next.is_event() && next.author_id() == key && next.author() == first.author();
+        let same_author =
+            !next.is_event() && next.author_id() == key && next.author() == first.author();
         let close = matches!(
             (last_at, next.created_at),
             (Some(a), Some(b)) if (b - a).as_secs() / 60 < GROUP_MINUTES
@@ -827,7 +880,9 @@ fn draw_threads(out: &mut Rendered, history: &History, view: &View<'_>) {
     let theme = view.theme;
     let mut last_day: Option<Date> = None;
     for root in &history.messages {
-        if let Some(day) = root.created_at.map(|t| t.to_zoned_datetime(TimeZone::system()).date())
+        if let Some(day) = root
+            .created_at
+            .map(|t| t.to_zoned_datetime(TimeZone::system()).date())
             && last_day != Some(day)
         {
             out.blank();
@@ -850,14 +905,24 @@ fn draw_threads(out: &mut Rendered, history: &History, view: &View<'_>) {
             let label = " ▸ replying here · [ ] move · Esc new post ";
             let rule = view.width.saturating_sub(label.width());
             out.push(vec![
-                Span::styled(label, Style::default().fg(theme.bg).bg(theme.accent).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    label,
+                    Style::default()
+                        .fg(theme.bg)
+                        .bg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
                 Span::styled("─".repeat(rule), Style::default().fg(theme.accent)),
             ]);
         }
         draw_group(out, &[root], view, 0);
 
         let count = root.replies.len();
-        let shown = if picked { count } else { count.min(REPLIES_SHOWN) };
+        let shown = if picked {
+            count
+        } else {
+            count.min(REPLIES_SHOWN)
+        };
         if count > shown {
             let more = count - shown;
             let noun = if more == 1 { "reply" } else { "replies" };
@@ -865,7 +930,9 @@ fn draw_threads(out: &mut Rendered, history: &History, view: &View<'_>) {
                 Span::raw(" ".repeat(GUTTER + REPLY_INDENT)),
                 Span::styled(
                     format!("↳ {more} earlier {noun}"),
-                    Style::default().fg(theme.faint).add_modifier(Modifier::ITALIC),
+                    Style::default()
+                        .fg(theme.faint)
+                        .add_modifier(Modifier::ITALIC),
                 ),
             ]);
         }
@@ -907,7 +974,9 @@ pub fn render(view: &View<'_>) -> Rendered {
     let messages = &history.messages;
     let mut i = 0;
     while let Some(message) = messages.get(i) {
-        let at = message.created_at.map(|t| t.to_zoned_datetime(TimeZone::system()));
+        let at = message
+            .created_at
+            .map(|t| t.to_zoned_datetime(TimeZone::system()));
 
         if let Some(day) = at.map(|t| t.date())
             && last_day != Some(day)
@@ -1042,7 +1111,12 @@ mod tests {
         root.subject = Some("Release 2.4".into());
         root.replies = (2..6)
             .map(|minute| {
-                let mut reply = message(&format!("r{minute}"), "Grace", minute, &format!("<p>reply {minute}</p>"));
+                let mut reply = message(
+                    &format!("r{minute}"),
+                    "Grace",
+                    minute,
+                    &format!("<p>reply {minute}</p>"),
+                );
                 reply.reply_to_id = Some("root".into());
                 reply
             })
@@ -1057,11 +1131,7 @@ mod tests {
         let h = history(vec![message("1", "Steven Baker", 7, &body)]);
         let glow = HashMap::new();
         let mut cache = images::Cache::default();
-        cache.put(
-            url,
-            images::Thumb::solid(4, 2, [10, 20, 30, 255]),
-            None,
-        );
+        cache.put(url, images::Thumb::solid(4, 2, [10, 20, 30, 255]), None);
         let rows = text(&render(&view_with(&h, &glow, &cache, 60)));
         let drawn = rows.iter().filter(|row| row.contains(HALF_BLOCK)).count();
         assert!(drawn > 0, "{rows:#?}");
@@ -1169,7 +1239,10 @@ mod tests {
         let glow = HashMap::new();
         let cache = images::Cache::default();
         let rows = text(&render(&view_with(&h, &glow, &cache, 60)));
-        assert!(rows.join("\n").contains("fetching the picture"), "{rows:#?}");
+        assert!(
+            rows.join("\n").contains("fetching the picture"),
+            "{rows:#?}"
+        );
     }
 
     #[test]
@@ -1184,7 +1257,10 @@ mod tests {
         assert!(lines.contains("2 earlier replies"), "{lines}");
         assert!(!lines.contains("reply 2"), "{lines}");
         assert!(lines.contains("reply 5"), "{lines}");
-        assert_eq!(shut.threads.first().map(|(_, id)| id.as_str()), Some("root"));
+        assert_eq!(
+            shut.threads.first().map(|(_, id)| id.as_str()),
+            Some("root")
+        );
 
         v.selected_thread = Some("root");
         let open = text(&render(&v)).join("\n");
@@ -1204,7 +1280,11 @@ mod tests {
         let rows = text(&render(&view(&h, &glow, 60)));
         let headers = rows.iter().filter(|r| r.contains("Steven Baker")).count();
         assert_eq!(headers, 1, "{rows:#?}");
-        assert_eq!(rows.iter().filter(|r| r.contains('▗')).count(), 2, "{rows:#?}");
+        assert_eq!(
+            rows.iter().filter(|r| r.contains('▗')).count(),
+            2,
+            "{rows:#?}"
+        );
     }
 
     #[test]
@@ -1213,9 +1293,16 @@ mod tests {
         let glow = HashMap::new();
         let rendered = render(&view(&h, &glow, 40));
         let rows = text(&rendered);
-        let body = rows.iter().find(|r| r.contains("mine")).cloned().unwrap_or_default();
+        let body = rows
+            .iter()
+            .find(|r| r.contains("mine"))
+            .cloned()
+            .unwrap_or_default();
         assert!(body.starts_with("    "), "{body:?}");
-        assert!(rows.iter().any(|r| r.trim_end().ends_with("you")), "{rows:#?}");
+        assert!(
+            rows.iter().any(|r| r.trim_end().ends_with("you")),
+            "{rows:#?}"
+        );
     }
 
     #[test]
@@ -1224,13 +1311,22 @@ mod tests {
         let h = history(vec![
             message("1", "Steven Baker", 7, &format!("<p>{long}</p>")),
             message("2", "Nick Campbell", 8, &format!("<p>{long}</p>")),
-            message("3", "Ben Crowley", 9, "<pre><code>a very long line of code that will need to be wrapped somewhere</code></pre>"),
+            message(
+                "3",
+                "Ben Crowley",
+                9,
+                "<pre><code>a very long line of code that will need to be wrapped somewhere</code></pre>",
+            ),
         ]);
         let glow = HashMap::new();
         for width in [20, 33, 60, 120] {
             let rendered = render(&view(&h, &glow, width));
             for line in &rendered.lines {
-                assert!(line.width() <= width, "width {width}: {:?}", line.to_string());
+                assert!(
+                    line.width() <= width,
+                    "width {width}: {:?}",
+                    line.to_string()
+                );
             }
         }
     }
@@ -1258,8 +1354,14 @@ mod tests {
         let glow = HashMap::new();
         let rows = text(&render(&view(&h, &glow, 60)));
         assert!(rows.iter().any(|r| r.contains("👍 2")), "{rows:#?}");
-        assert!(rows.iter().any(|r| r.contains("↩ Ben Crowley")), "{rows:#?}");
-        assert!(rows.iter().any(|r| r.contains("can you check the IP?")), "{rows:#?}");
+        assert!(
+            rows.iter().any(|r| r.contains("↩ Ben Crowley")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("can you check the IP?")),
+            "{rows:#?}"
+        );
     }
 
     #[test]
@@ -1274,7 +1376,12 @@ mod tests {
         let rendered = render(&view(&h, &glow, 60));
         let (row, href) = rendered.links.first().cloned().unwrap_or_default();
         assert_eq!(href, "https://example.com");
-        assert!(rendered.lines.get(row).is_some_and(|l| l.to_string().contains("the doc")));
+        assert!(
+            rendered
+                .lines
+                .get(row)
+                .is_some_and(|l| l.to_string().contains("the doc"))
+        );
     }
 
     #[test]

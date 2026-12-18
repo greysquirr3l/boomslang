@@ -2,11 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use jiff::Timestamp;
+use cornichon::adapters::ratatui::transition::EffectManager;
 use cornichon::domain::MenuAction;
 use cornichon::prelude::{SelectMenu, SlashMenu};
+use jiff::Timestamp;
 use ratatui::layout::Rect;
-use cornichon::adapters::ratatui::transition::EffectManager;
 
 use cornichon::{ColorDepth, Density, Motion, Palette, TextEditor, ToastKind, ToastStack};
 
@@ -433,9 +433,7 @@ impl App {
     /// in knows it.
     pub fn my_tenant(&self) -> Option<&str> {
         let me = self.me.as_deref()?;
-        self.chats()
-            .iter()
-            .find_map(|chat| chat.member_tenant(me))
+        self.chats().iter().find_map(|chat| chat.member_tenant(me))
     }
 
     pub fn selected_chat(&self) -> Option<&Chat> {
@@ -606,7 +604,9 @@ impl App {
             let next = place.and_then(|p| after.get(p).or_else(|| after.last()));
             self.selected = next.copied().unwrap_or(0);
             self.on_selection_changed();
-        } else if let Some(index) = current.and_then(|id| self.chats().iter().position(|c| c.id == id)) {
+        } else if let Some(index) =
+            current.and_then(|id| self.chats().iter().position(|c| c.id == id))
+        {
             self.selected = index;
         }
         self.pinned.len() != pins
@@ -769,7 +769,9 @@ impl App {
         // Stable, so equal keys keep the recency order for chats and the
         // team-then-channel order for channels.
         if searching {
-            scored.sort_by_key(|&(_, score, pinned, channel)| (channel, std::cmp::Reverse(score), !pinned));
+            scored.sort_by_key(|&(_, score, pinned, channel)| {
+                (channel, std::cmp::Reverse(score), !pinned)
+            });
         } else {
             scored.sort_by_key(|&(_, _, pinned, channel)| (!pinned, channel));
         }
@@ -834,7 +836,12 @@ impl App {
 
     /// Replace the channels, keeping the chats.
     pub fn set_channel_list(&mut self, channels: Vec<Chat>) {
-        let mut all: Vec<Chat> = self.chats().iter().filter(|c| !c.is_channel()).cloned().collect();
+        let mut all: Vec<Chat> = self
+            .chats()
+            .iter()
+            .filter(|c| !c.is_channel())
+            .cloned()
+            .collect();
         all.extend(channels.into_iter().filter(Chat::is_channel));
         self.set_chats(all);
     }
@@ -944,7 +951,11 @@ impl App {
         let count = self.chats().len();
         let target = (1..=count)
             .map(|step| (self.selected + step) % count.max(1))
-            .find(|i| self.chats().get(*i).is_some_and(|c| self.unread_count(c) > 0));
+            .find(|i| {
+                self.chats()
+                    .get(*i)
+                    .is_some_and(|c| self.unread_count(c) > 0)
+            });
         target.is_some_and(|i| self.select(i))
     }
 
@@ -1405,7 +1416,11 @@ mod tests {
         app.set_chats(vec![first, second]);
 
         // Nobody twice, and nobody who is me.
-        let names: Vec<String> = app.contacts().iter().map(|c| c.draft.name.clone()).collect();
+        let names: Vec<String> = app
+            .contacts()
+            .iter()
+            .map(|c| c.draft.name.clone())
+            .collect();
         assert_eq!(
             names,
             vec!["Steven Baker".to_string(), "Bryel Smith".to_string()]
@@ -1615,7 +1630,11 @@ mod tests {
     fn the_filter_matches_fuzzily_and_ranks_the_best_first() {
         let mut app = App::default();
         // Newest first: "rough draft" would lead without a search.
-        app.set_chats(vec![chat("rough draft"), chat("beta"), chat("platform ops")]);
+        app.set_chats(vec![
+            chat("rough draft"),
+            chat("beta"),
+            chat("platform ops"),
+        ]);
         app.filter = Some("po".into());
         let visible: Vec<&str> = app
             .visible_chats()
@@ -1725,7 +1744,10 @@ mod tests {
             return;
         };
         last.last_updated = Some(at(23));
-        last.viewpoint = Some(Viewpoint { last_read: Some(at(1)), is_hidden: true });
+        last.viewpoint = Some(Viewpoint {
+            last_read: Some(at(1)),
+            is_hidden: true,
+        });
         let last = last.clone();
         assert_eq!(app.unread_count(&last), 0);
     }
@@ -1784,7 +1806,11 @@ mod tests {
         });
         let quiet = chat("quiet");
         app.set_chats(vec![quiet, busy.clone()]);
-        let quiet_at = app.chats().iter().position(|c| c.id == "quiet").unwrap_or(0);
+        let quiet_at = app
+            .chats()
+            .iter()
+            .position(|c| c.id == "quiet")
+            .unwrap_or(0);
         app.selected = quiet_at;
         app.cache.merge_latest(
             "busy",
@@ -1826,7 +1852,10 @@ mod tests {
             app.toast(ToastKind::Info, format!("t{i}"), "");
         }
         assert_eq!(app.toasts.len(), 4);
-        assert_eq!(app.toasts.toasts().first().map(|t| t.title.as_str()), Some("t6"));
+        assert_eq!(
+            app.toasts.toasts().first().map(|t| t.title.as_str()),
+            Some("t6")
+        );
         for toast in app.toasts.toasts_mut() {
             toast.born = Instant::now()
                 .checked_sub(Duration::from_secs(60))

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::lock_unpoisoned;
 use crate::auth::source::{AccessToken, CredentialFuture};
-use crate::auth::token::{TokenStore, TokenStoreDescription, DEFAULT_SKEW};
+use crate::auth::token::{DEFAULT_SKEW, TokenStore, TokenStoreDescription};
 use crate::auth::types::{Redacted, TokenIdentity};
 use crate::config::restrict_permissions;
 use crate::error::{Error, Result};
@@ -197,16 +197,13 @@ impl SessionStore {
         // never holds up another caller.
         let cached = {
             let state = lock_unpoisoned(&self.state);
-            state
-                .tokens
-                .get(&identity.fingerprint())
-                .map(|stored| {
-                    (
-                        stored.identity == *identity,
-                        stored.access_token.expose().clone(),
-                        stored.expires_at,
-                    )
-                })
+            state.tokens.get(&identity.fingerprint()).map(|stored| {
+                (
+                    stored.identity == *identity,
+                    stored.access_token.expose().clone(),
+                    stored.expires_at,
+                )
+            })
         };
         let (matches, value, expires_at) = cached?;
         if !matches {
@@ -396,7 +393,10 @@ mod tests {
 
         let reloaded = SessionStore::open(path.clone())?;
         let found = reloaded.cached(&id, Timestamp::now());
-        assert_eq!(found.map(|t| t.expose().to_string()), Some("value".to_string()));
+        assert_eq!(
+            found.map(|t| t.expose().to_string()),
+            Some("value".to_string())
+        );
         std::fs::remove_file(&path).ok();
         Ok(())
     }
@@ -406,7 +406,10 @@ mod tests {
         let path = temp_path("identity");
         let store = SessionStore::open(path.clone())?;
         let delegated = identity("https://graph.microsoft.com", "User.Read")?;
-        let app = identity("https://graph.microsoft.com", "https://graph.microsoft.com/.default")?;
+        let app = identity(
+            "https://graph.microsoft.com",
+            "https://graph.microsoft.com/.default",
+        )?;
         let token = AccessToken::new(
             Redacted::new("delegated".to_string()),
             delegated.audience().clone(),

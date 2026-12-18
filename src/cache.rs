@@ -445,7 +445,10 @@ impl MessageCache {
             .histories
             .iter()
             .map(|(id, history)| {
-                let skip = history.messages.len().saturating_sub(DISK_MESSAGES_PER_CHAT);
+                let skip = history
+                    .messages
+                    .len()
+                    .saturating_sub(DISK_MESSAGES_PER_CHAT);
                 let older = if skip > 0 {
                     // The link pointed past the oldest message held, which
                     // is no longer the oldest one written.
@@ -510,7 +513,10 @@ mod tests {
                 .ok(),
             "body": { "contentType": "text", "content": id },
         }))
-        .unwrap_or_else(|_| ChatMessage { id: id.into(), ..ChatMessage::default() })
+        .unwrap_or_else(|_| ChatMessage {
+            id: id.into(),
+            ..ChatMessage::default()
+        })
     }
 
     /// A page as Graph returns it: newest first.
@@ -522,9 +528,9 @@ mod tests {
     }
 
     fn ids(cache: &MessageCache, chat: &str) -> Vec<String> {
-        cache
-            .history(chat)
-            .map_or_else(Vec::new, |h| h.messages.iter().map(|m| m.id.clone()).collect())
+        cache.history(chat).map_or_else(Vec::new, |h| {
+            h.messages.iter().map(|m| m.id.clone()).collect()
+        })
     }
 
     #[test]
@@ -577,7 +583,10 @@ mod tests {
         cache.merge_latest("c", page(&[("c", 3), ("d", 4)], Some("p2-again")));
         assert_eq!(ids(&cache, "c"), ["a", "b", "c", "d"]);
         // The start was reached; a later poll does not reopen it.
-        assert_eq!(cache.history("c").map(|h| h.older.clone()), Some(Older::Done));
+        assert_eq!(
+            cache.history("c").map(|h| h.older.clone()),
+            Some(Older::Done)
+        );
     }
 
     #[test]
@@ -585,7 +594,10 @@ mod tests {
         let mut cache = MessageCache::new();
         cache.merge_latest("c", page(&[("a", 1)], Some("p2")));
         cache.merge_older("c", page(&[], Some("p3")));
-        assert_eq!(cache.history("c").map(|h| h.older.clone()), Some(Older::Done));
+        assert_eq!(
+            cache.history("c").map(|h| h.older.clone()),
+            Some(Older::Done)
+        );
     }
 
     #[test]
@@ -612,7 +624,9 @@ mod tests {
     #[test]
     fn the_delta_cursor_survives_a_reload() {
         let mut cache = MessageCache::new();
-        cache.set_delta_cursor(Some("http://example.test/delta?$deltatoken=abc".to_string()));
+        cache.set_delta_cursor(Some(
+            "http://example.test/delta?$deltatoken=abc".to_string(),
+        ));
         let json = cache.to_json().or_die("the cache is written");
         let back: MessageCache = serde_json::from_str(&json).or_die("the cache is read");
         assert_eq!(
@@ -649,8 +663,8 @@ mod tests {
     }
 
     #[test]
-    fn seen_never_moves_backward_and_survives_a_reload(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn seen_never_moves_backward_and_survives_a_reload()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut cache = MessageCache::new();
         let later = civil::date(2026, 12, 10)
             .at(13, 0, 0, 0)
@@ -685,8 +699,8 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_survives_the_round_trip_to_disk(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn the_theme_survives_the_round_trip_to_disk()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut cache = MessageCache::new();
         cache.set_theme("synthwave");
 
@@ -703,8 +717,8 @@ mod tests {
     }
 
     #[test]
-    fn the_disk_copy_is_trimmed_and_reloads(
-    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn the_disk_copy_is_trimmed_and_reloads() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
         let mut cache = MessageCache::new();
         let many: Vec<(String, u32)> = (0..DISK_MESSAGES_PER_CHAT + 5)
             .map(|i| (format!("m{i:04}"), 0))
@@ -719,7 +733,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&path)?.permissions().mode() & 0o777,
+                0o600
+            );
         }
 
         let loaded = MessageCache::load(&path);

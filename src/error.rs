@@ -55,7 +55,10 @@ impl Error {
                 status,
             } => *status == 401 || *status == 403,
             Self::Auth(_) => true,
-            Self::Throttled { after: _, message: _ }
+            Self::Throttled {
+                after: _,
+                message: _,
+            }
             | Self::Http(_)
             | Self::Json(_)
             | Self::Io(_)

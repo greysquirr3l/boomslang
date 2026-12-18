@@ -139,9 +139,11 @@ pub fn state_names() -> Vec<&'static str> {
 /// with `InACall` is the in-a-call one.
 pub fn state_for(presence: &str) -> Option<usize> {
     let presence = presence.trim();
-    let (availability, activity) = presence.split_once(" (").map_or((presence, ""), |(a, rest)| {
-        (a, rest.strip_suffix(')').unwrap_or(rest))
-    });
+    let (availability, activity) = presence
+        .split_once(" (")
+        .map_or((presence, ""), |(a, rest)| {
+            (a, rest.strip_suffix(')').unwrap_or(rest))
+        });
     let same = |(a, act): (&str, &str)| {
         a.eq_ignore_ascii_case(availability)
             && (activity.is_empty() || act.eq_ignore_ascii_case(activity))
@@ -164,7 +166,9 @@ fn key(name: &str) -> String {
 /// duration Graph wants: `30m`, `8h`, `1d`.
 pub fn duration(text: &str) -> Option<String> {
     let text = text.trim();
-    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
     let (number, unit) = text.split_at(split);
     let number: u32 = number.trim().parse().ok()?;
     let minutes = match unit.trim().to_ascii_lowercase().as_str() {
@@ -348,7 +352,10 @@ impl<'a> Presence<'a> {
             },
         };
         self.graph
-            .post_no_content(&format!("/users/{user_id}/presence/setStatusMessage"), &body)
+            .post_no_content(
+                &format!("/users/{user_id}/presence/setStatusMessage"),
+                &body,
+            )
             .await
     }
 }
@@ -374,7 +381,10 @@ mod tests {
 
     #[test]
     fn a_state_is_named_the_way_a_person_would_say_it() {
-        assert_eq!(state("busy").and_then(|s| s.preferred), Some(("Busy", "Busy")));
+        assert_eq!(
+            state("busy").and_then(|s| s.preferred),
+            Some(("Busy", "Busy"))
+        );
         assert_eq!(
             state("DoNotDisturb").and_then(|s| s.preferred),
             Some(("DoNotDisturb", "DoNotDisturb"))
@@ -449,11 +459,15 @@ mod tests {
             Some("away")
         );
         assert_eq!(
-            STATES.get(state_for("Busy (InACall)").unwrap_or(0)).map(|s| s.name),
+            STATES
+                .get(state_for("Busy (InACall)").unwrap_or(0))
+                .map(|s| s.name),
             Some("inacall")
         );
         assert_eq!(
-            STATES.get(state_for("Offline (OffWork)").unwrap_or(0)).map(|s| s.name),
+            STATES
+                .get(state_for("Offline (OffWork)").unwrap_or(0))
+                .map(|s| s.name),
             Some("offline")
         );
         assert_eq!(state_for("PresenceUnknown"), None);
@@ -465,10 +479,7 @@ mod tests {
             assert_ne!(entry.name, "");
             assert_ne!(entry.label, "");
             assert!(entry.preferred.is_some() || entry.session.is_some());
-            for (availability, activity) in [entry.preferred, entry.session]
-                .into_iter()
-                .flatten()
-            {
+            for (availability, activity) in [entry.preferred, entry.session].into_iter().flatten() {
                 assert_ne!(availability, "");
                 assert_ne!(activity, "");
             }
@@ -486,7 +497,10 @@ mod tests {
             expiration_duration: Some("PT4H"),
         };
         let json = serde_json::to_value(&body).unwrap_or_default();
-        assert_eq!(json.get("sessionId").and_then(|v| v.as_str()), Some("app-1"));
+        assert_eq!(
+            json.get("sessionId").and_then(|v| v.as_str()),
+            Some("app-1")
+        );
         assert_eq!(
             json.get("expirationDuration").and_then(|v| v.as_str()),
             Some("PT4H")
