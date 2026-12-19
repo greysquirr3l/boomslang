@@ -38,7 +38,7 @@ use boomslang::auth::source::AccessToken;
 use boomslang::cache::{MessageCache, Older};
 use boomslang::config::Config;
 use boomslang::cornichon_menu::{chat_picker, command_menu};
-use boomslang::images::{Pictures, Thumb};
+use boomslang::images::{PictureStyle, Pictures, Thumb};
 use boomslang::mentions::DraftMention;
 use boomslang::notify::{Channel, Notifier, Protocol};
 use boomslang::teams::TeamsClient;
@@ -954,6 +954,14 @@ fn configure(app: &mut App, config: &Config) {
         Pictures::Both
     });
     app.picture_mode = mode;
+    app.picture_style = PictureStyle::parse(&ui.picture_style).unwrap_or_else(|| {
+        app.toast(
+            ToastKind::Error,
+            format!("Unknown picture_style setting “{}”", ui.picture_style),
+            "using quadrant blocks",
+        );
+        PictureStyle::Quadrant
+    });
     // https://no-color.org: an explicit request for no colour wins.
     if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         app.theme = MONO;

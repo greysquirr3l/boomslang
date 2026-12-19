@@ -323,6 +323,8 @@ pub struct App {
     pub live: bool,
     /// How pictures are drawn.
     pub picture_mode: images::Pictures,
+    /// What the blocks of a picture are drawn with.
+    pub picture_style: images::PictureStyle,
 }
 
 impl Default for App {
@@ -385,6 +387,7 @@ impl App {
             image_failed: HashSet::new(),
             image_scan: None,
             picture_mode: images::Pictures::Both,
+            picture_style: images::PictureStyle::Quadrant,
             sidebar_offset: 0,
             sidebar_hits: Vec::new(),
             selected_thread: None,

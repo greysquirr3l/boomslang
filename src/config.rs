@@ -135,6 +135,10 @@ pub struct UiConfig {
     /// link out, and `link` shows only the link.
     #[serde(default = "default_pictures")]
     pub pictures: String,
+    /// What the blocks are drawn with: `quadrant` (four pixels to a
+    /// cell, the default), `half` (two) or `braille` (eight, in dots).
+    #[serde(default = "default_picture_style")]
+    pub picture_style: String,
     /// Show the opening animation while the first chats load.
     #[serde(default = "default_true")]
     pub splash: bool,
@@ -162,6 +166,10 @@ fn default_theme() -> String {
 
 fn default_pictures() -> String {
     "auto".to_string()
+}
+
+fn default_picture_style() -> String {
+    "quadrant".to_string()
 }
 
 fn default_motion() -> String {
@@ -214,6 +222,7 @@ impl Default for UiConfig {
             notify_channel: default_notify_channel(),
             notify_protocol: default_notify_protocol(),
             pictures: default_pictures(),
+            picture_style: default_picture_style(),
             splash: true,
             delta_messages: true,
             sync_read_state: false,

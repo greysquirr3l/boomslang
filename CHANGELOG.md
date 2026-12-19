@@ -6,6 +6,14 @@ versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Pictures in a chat are drawn from the average of what each cell
+  covers, not a single pixel picked out of it, so they read as a
+  blend and not a mosaic. They are drawn in quadrant blocks, four
+  pixels to a cell; `[ui] picture_style` can set `half` for the old
+  two, or `braille` for eight, in dots.
+
 ## [0.1.0] - 2026-12-15
 
 The first release: the whole of it, in one go. Binaries for Linux,

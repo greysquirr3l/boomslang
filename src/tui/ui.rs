@@ -518,6 +518,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) -> Rect {
         images: &app.images,
         depth: app.depth,
         picture_mode: app.picture_mode,
+        picture_style: app.picture_style,
         failed: &app.image_failed,
     };
     let mut rendered = messages::render(&view);

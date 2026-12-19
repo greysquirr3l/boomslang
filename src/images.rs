@@ -151,6 +151,17 @@ pub fn rows_for(thumb: &Thumb, cols: usize) -> usize {
     ((cols * thumb.height()) / (2 * width)).max(1)
 }
 
+/// The `index`th of `parts` equal slices of `size` pixels, as a start
+/// and an end, at least one pixel wide.
+const fn span(index: usize, parts: usize, size: usize) -> (usize, usize) {
+    let start = index * size / parts;
+    let mut end = (index + 1) * size / parts;
+    if end <= start {
+        end = start + 1;
+    }
+    (start, end)
+}
+
 /// A picture drawn on a grid of cells: each cell holds the two pixels
 /// it covers, the upper one first.
 ///
@@ -162,11 +173,6 @@ pub fn cells(thumb: &Thumb, cols: usize, rows: usize) -> Vec<Vec<([u8; 4], [u8; 
     let cols = cols.max(1);
     let rows = rows.max(1);
     let halves = rows * 2;
-    let span = |index: usize, parts: usize, size: usize| {
-        let start = index * size / parts;
-        let end = ((index + 1) * size / parts).max(start + 1);
-        (start, end)
-    };
     (0..rows)
         .map(|row| {
             let (top_from, top_to) = span(row * 2, halves, thumb.height());
@@ -182,6 +188,208 @@ pub fn cells(thumb: &Thumb, cols: usize, rows: usize) -> Vec<Vec<([u8; 4], [u8; 
                 .collect()
         })
         .collect()
+}
+
+/// The glyphs a picture is drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PictureStyle {
+    /// Upper half blocks: two pixels to a cell, each its own colour.
+    Half,
+    /// Quadrant blocks: a two by two grid to a cell, in two colours.
+    #[default]
+    Quadrant,
+    /// Braille dots: a two by four grid to a cell, in two colours.
+    Braille,
+}
+
+impl PictureStyle {
+    /// What the setting says, if it says anything.
+    #[must_use]
+    pub fn parse(setting: &str) -> Option<Self> {
+        match setting {
+            "half" => Some(Self::Half),
+            "quadrant" | "auto" => Some(Self::Quadrant),
+            "braille" => Some(Self::Braille),
+            _ => None,
+        }
+    }
+
+    /// The grid of samples a cell is made from, across and down.
+    const fn grid(self) -> (usize, usize) {
+        match self {
+            Self::Half => (1, 2),
+            Self::Quadrant => (2, 2),
+            Self::Braille => (2, 4),
+        }
+    }
+}
+
+/// One cell of a picture: a character, and the colours it is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Glyph {
+    pub ch: char,
+    pub fg: [u8; 4],
+    pub bg: [u8; 4],
+}
+
+/// The quadrant blocks, by which quadrants are filled: upper left is
+/// bit 0, upper right bit 1, lower left bit 2, lower right bit 3.
+const QUADRANTS: [char; 16] = [
+    ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
+];
+
+/// The bit that raises the dot at `x`, `y` in a braille cell.
+const fn braille_bit(x: usize, y: usize) -> u32 {
+    match (x, y) {
+        (0, 0) => 0x01,
+        (0, 1) => 0x02,
+        (0, 2) => 0x04,
+        (1, 0) => 0x08,
+        (1, 1) => 0x10,
+        (1, 2) => 0x20,
+        (0, 3) => 0x40,
+        (1, 3) => 0x80,
+        _ => 0,
+    }
+}
+
+/// A picture drawn on a grid of cells in the given style.
+///
+/// A cell can only hold two colours, so the samples under a cell are
+/// split into a light group and a dark group; the glyph raises the
+/// light ones, and the two colours are the averages of the groups.
+pub fn glyphs(thumb: &Thumb, cols: usize, rows: usize, style: PictureStyle) -> Vec<Vec<Glyph>> {
+    if style == PictureStyle::Half {
+        return cells(thumb, cols, rows)
+            .into_iter()
+            .map(|line| {
+                line.into_iter()
+                    .map(|(top, bottom)| Glyph {
+                        ch: '▀',
+                        fg: top,
+                        bg: bottom,
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let (across, down) = style.grid();
+    (0..rows)
+        .map(|row| {
+            (0..cols)
+                .map(|col| {
+                    let mut samples = Vec::with_capacity(across * down);
+                    for y in 0..down {
+                        let (y_from, y_to) = span(row * down + y, rows * down, thumb.height());
+                        for x in 0..across {
+                            let (x_from, x_to) =
+                                span(col * across + x, cols * across, thumb.width());
+                            samples.push(thumb.average(x_from, x_to, y_from, y_to));
+                        }
+                    }
+                    split(&samples, style)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The squared distance between two colours.
+fn distance(a: [u8; 4], b: [u8; 4]) -> i32 {
+    let [ar, ag, ab, _] = a;
+    let [br, bg, bb, _] = b;
+    let channel = |x: u8, y: u8| (i32::from(x) - i32::from(y)).pow(2);
+    channel(ar, br) + channel(ag, bg) + channel(ab, bb)
+}
+
+/// How bright a colour looks, in thousandths.
+fn luma(pixel: [u8; 4]) -> u32 {
+    let [r, g, b, _] = pixel;
+    299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)
+}
+
+/// The average of the samples in one group, weighted by how opaque
+/// each is, or nothing if the group is empty.
+fn group_mean(samples: &[[u8; 4]], lit: &[bool], want: bool) -> Option<[u8; 4]> {
+    let members: Vec<[u8; 4]> = samples
+        .iter()
+        .zip(lit)
+        .filter(|(_, flag)| **flag == want)
+        .map(|(pixel, _)| *pixel)
+        .collect();
+    if members.is_empty() {
+        return None;
+    }
+    let (mut r, mut g, mut b, mut a) = (0_u64, 0_u64, 0_u64, 0_u64);
+    for [pr, pg, pb, pa] in &members {
+        let weight = u64::from(*pa);
+        r += u64::from(*pr) * weight;
+        g += u64::from(*pg) * weight;
+        b += u64::from(*pb) * weight;
+        a += weight;
+    }
+    if a == 0 {
+        return Some([0, 0, 0, 0]);
+    }
+    let count = u64::try_from(members.len()).unwrap_or(1);
+    let channel = |sum: u64| u8::try_from(sum / a).unwrap_or(u8::MAX);
+    Some([
+        channel(r),
+        channel(g),
+        channel(b),
+        u8::try_from(a / count).unwrap_or(u8::MAX),
+    ])
+}
+
+/// Split a cell's samples into a light group and a dark group, and
+/// draw the light one.
+fn split(samples: &[[u8; 4]], style: PictureStyle) -> Glyph {
+    let darkest = samples.iter().copied().min_by_key(|p| luma(*p));
+    let lightest = samples.iter().copied().max_by_key(|p| luma(*p));
+    let (mut dark, mut light) = (darkest.unwrap_or([0; 4]), lightest.unwrap_or([0; 4]));
+    let mut lit = vec![false; samples.len()];
+    // A few rounds of two-means: each sample joins the nearer group,
+    // then each group moves to the average of its members.
+    for _ in 0..4 {
+        for (flag, pixel) in lit.iter_mut().zip(samples) {
+            *flag = distance(*pixel, light) < distance(*pixel, dark);
+        }
+        if let Some(mean) = group_mean(samples, &lit, true) {
+            light = mean;
+        }
+        if let Some(mean) = group_mean(samples, &lit, false) {
+            dark = mean;
+        }
+    }
+    let across = style.grid().0;
+    let mask = lit
+        .iter()
+        .enumerate()
+        .filter(|(_, flag)| **flag)
+        .fold(0_u32, |mask, (index, _)| {
+            let (x, y) = (index % across, index / across);
+            mask | match style {
+                PictureStyle::Braille => braille_bit(x, y),
+                _ => 1 << (y * across + x),
+            }
+        });
+    let ch = match style {
+        _ if mask == 0 => ' ',
+        PictureStyle::Braille => char::from_u32(0x2800 + mask).unwrap_or(' '),
+        _ => QUADRANTS
+            .get(usize::try_from(mask).unwrap_or(0))
+            .copied()
+            .unwrap_or(' '),
+    };
+    let fg = group_mean(samples, &lit, true);
+    let bg = group_mean(samples, &lit, false);
+    Glyph {
+        ch,
+        fg: fg.or(bg).unwrap_or([0; 4]),
+        bg: bg.or(fg).unwrap_or([0; 4]),
+    }
 }
 
 /// How pictures are drawn.
@@ -392,6 +600,84 @@ mod tests {
         assert_eq!(cache.len(), MAX_PICTURES);
         assert!(cache.get("0").is_none());
         assert!(cache.get(&format!("{}", MAX_PICTURES + 3)).is_some());
+    }
+
+    fn two_tone(width: usize, height: usize, left: [u8; 4], right: [u8; 4]) -> Thumb {
+        let mut pixels = Vec::new();
+        for _ in 0..height {
+            for x in 0..width {
+                pixels.extend_from_slice(if x < width / 2 { &left } else { &right });
+            }
+        }
+        Thumb {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    fn first_glyph(grid: &[Vec<Glyph>]) -> Glyph {
+        grid.first()
+            .and_then(|row| row.first())
+            .copied()
+            .unwrap_or(Glyph {
+                ch: '?',
+                fg: [0; 4],
+                bg: [0; 4],
+            })
+    }
+
+    #[test]
+    fn half_blocks_are_the_cells_unchanged() {
+        let picture = thumb(8, 8);
+        let plain = cells(&picture, 4, 2);
+        let drawn = glyphs(&picture, 4, 2, PictureStyle::Half);
+        for (line, row) in plain.iter().zip(&drawn) {
+            for ((top, bottom), glyph) in line.iter().zip(row) {
+                assert_eq!((glyph.ch, glyph.fg, glyph.bg), ('▀', *top, *bottom));
+            }
+        }
+    }
+
+    #[test]
+    fn a_quadrant_raises_the_light_side() {
+        // Dark on the left, light on the right: the right quadrants.
+        let picture = two_tone(4, 4, [0, 0, 0, 255], [255, 255, 255, 255]);
+        let glyph = first_glyph(&glyphs(&picture, 1, 1, PictureStyle::Quadrant));
+        assert_eq!(glyph.ch, '▐');
+        assert_eq!(glyph.fg, [255, 255, 255, 255]);
+        assert_eq!(glyph.bg, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn braille_raises_the_dots_of_the_light_side() {
+        let picture = two_tone(4, 8, [0, 0, 0, 255], [255, 255, 255, 255]);
+        let glyph = first_glyph(&glyphs(&picture, 1, 1, PictureStyle::Braille));
+        // The right column of dots: 4, 5, 6 and 8.
+        assert_eq!(glyph.ch, '\u{28b8}');
+        assert_eq!(glyph.fg, [255, 255, 255, 255]);
+        assert_eq!(glyph.bg, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_flat_cell_raises_nothing() {
+        let picture = Thumb::solid(4, 8, [40, 90, 160, 255]);
+        for style in [PictureStyle::Quadrant, PictureStyle::Braille] {
+            let glyph = first_glyph(&glyphs(&picture, 1, 1, style));
+            assert_eq!(glyph.ch, ' ', "{style:?}");
+            assert_eq!(glyph.bg, [40, 90, 160, 255]);
+        }
+    }
+
+    #[test]
+    fn a_style_is_named_in_the_settings() {
+        assert_eq!(PictureStyle::parse("braille"), Some(PictureStyle::Braille));
+        assert_eq!(
+            PictureStyle::parse("quadrant"),
+            Some(PictureStyle::Quadrant)
+        );
+        assert_eq!(PictureStyle::parse("half"), Some(PictureStyle::Half));
+        assert_eq!(PictureStyle::parse("dots"), None);
     }
 
     #[test]

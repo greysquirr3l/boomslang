@@ -40,6 +40,7 @@ const MAX_PICTURE_COLS: usize = 44;
 const MAX_PICTURE_ROWS: usize = 12;
 
 /// The character that draws the upper half of a cell.
+#[cfg(test)]
 const HALF_BLOCK: &str = "▀";
 
 /// What the pane needs to draw a conversation.
@@ -74,6 +75,8 @@ pub struct View<'a> {
     pub depth: ColorDepth,
     /// How pictures are drawn.
     pub picture_mode: images::Pictures,
+    /// What the blocks of a picture are drawn with.
+    pub picture_style: images::PictureStyle,
     /// The pictures that could not be fetched.
     pub failed: &'a HashSet<String>,
 }
@@ -340,17 +343,17 @@ fn picture_rows(url: &str, view: &View<'_>, width: usize, bg: Color) -> Vec<Row>
 fn block_rows(thumb: &images::Thumb, view: &View<'_>, width: usize, bg: Color) -> Vec<Row> {
     let cols = width.min(MAX_PICTURE_COLS);
     let rows = images::rows_for(thumb, cols).min(MAX_PICTURE_ROWS);
-    images::cells(thumb, cols, rows)
+    images::glyphs(thumb, cols, rows, view.picture_style)
         .into_iter()
         .map(|line| {
             let spans = line
                 .into_iter()
-                .map(|(top, bottom)| {
+                .map(|glyph| {
                     Span::styled(
-                        HALF_BLOCK,
+                        glyph.ch.to_string(),
                         Style::default()
-                            .fg(pixel_color(top, view.depth, bg))
-                            .bg(pixel_color(bottom, view.depth, bg)),
+                            .fg(pixel_color(glyph.fg, view.depth, bg))
+                            .bg(pixel_color(glyph.bg, view.depth, bg)),
                     )
                 })
                 .collect();
@@ -1085,6 +1088,7 @@ mod tests {
             images: cache,
             depth: ColorDepth::TrueColor,
             picture_mode: images::Pictures::Both,
+            picture_style: images::PictureStyle::Half,
             failed: failed(),
         }
     }

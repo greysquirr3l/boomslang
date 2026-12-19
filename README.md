@@ -107,7 +107,7 @@ and call signalling — in the terminal.
   permission that takes an administrator's consent — see
   [the permissions boomslang needs](#the-permissions-boomslang-needs).
 - **Pictures.** A picture pasted into a chat is drawn in the message, small
-  but true to its colours, two pixels to a cell. It comes down in the
+  but true to its colours, four pixels to a cell. It comes down in the
   background, so the conversation keeps moving while it does. Under it
   is a link to the picture itself, for when the small copy is not
   enough — `[ui] pictures` can leave the blocks out, or leave the
@@ -319,6 +319,7 @@ notify = true           # desktop notifications when the window is behind
 notify_channel = "auto" # auto, terminal, desktop or both
 notify_protocol = "auto" # auto, osc9, osc777 or osc99
 pictures = "auto"       # blocks with a link to the picture; blocks or link alone
+picture_style = "quadrant" # quadrant, half or braille: what the blocks are drawn with
 splash = true           # the opening animation
 delta_messages = true    # ask Graph what changed in every chat, in one call
 sync_read_state = false # tell Graph when a chat is read, so other devices agree
