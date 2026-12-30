@@ -55,6 +55,7 @@ jobs:
         id: tag
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           tag="v${VERSION}"
@@ -85,7 +86,19 @@ jobs:
           fi
 
           git tag -a "${tag}" -m "boomslang ${tag}"
-          git push origin "refs/tags/${tag}"
+          # The checkout does not persist credentials, so a plain `git push`
+          # has nothing to authenticate with and fails with "could not read
+          # Username". The token goes in the URL of this one command
+          # instead, where it is used once and never written to the git
+          # config.
+          #
+          # A push made with GITHUB_TOKEN deliberately does not trigger
+          # other workflows' `on: push` filters. That is the reason the
+          # release chain listens for this workflow's run rather than for
+          # the tag push, and it still holds with the token in the URL.
+          git push \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "refs/tags/${tag}"
           {
             echo "## Tagged ${tag}"
             echo

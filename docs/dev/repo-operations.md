@@ -195,6 +195,28 @@ The notes are the changelog section for that version, taken out of the tree
 at the tag rather than out of the tip of `main`: a release says what that
 tag contains.
 
+### How the tag is pushed
+
+Auto Tag checks out with `persist-credentials: false`, so the runner has
+no credential in its git config and a plain `git push` fails with "could
+not read Username for 'https://github.com'". The token goes in the URL of
+that one command instead:
+
+```bash
+git push \
+  "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+  "refs/tags/${tag}"
+```
+
+It is used once and never written down. The alternative, turning
+`persist-credentials` on, would leave a token in the git config of every
+job that follows, which is the thing the flag exists to prevent.
+
+This only ever came up when a tag was actually pushed. Every earlier run
+stopped at "tag already exists", because the version in the manifest had
+not moved, so the push was never reached. The failure was found by the
+first release the pipeline cut by itself.
+
 ### What each run state means
 
 Most green pushes to `main` are **not** releases, so the states below come
