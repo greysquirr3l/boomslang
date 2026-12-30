@@ -25,7 +25,7 @@
 use std::time::Duration;
 
 use base64::Engine as _;
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

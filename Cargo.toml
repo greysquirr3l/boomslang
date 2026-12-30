@@ -1,6 +1,6 @@
 [package]
 name = "boomslang"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100.1"
 description = "A terminal UI Microsoft Teams client"
@@ -16,7 +16,7 @@ categories = ["command-line-utilities"]
 
 [dependencies]
 anyhow = "1.0.105"
-base64 = "0.22.1"
+base64 = "0.23.1"
 # The clock and the calendar. chrono is unmaintained (RUSTSEC-2026-0543),
 # so the times here are jiff's. Its zone database is bundled, so the local
 # clock is right on a machine that has no system one.
@@ -28,20 +28,20 @@ crossterm = "0.29.0"
 dirs = "7.0.0"
 # Pictures in messages, shrunk for the terminal.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-rand = "0.9.5"
+rand = "0.10.5"
 ratatui = "0.30.2"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2", "charset", "stream", "form", "query"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "rustls", "http2", "charset", "stream", "form", "query"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.10.9"
-thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "process", "sync", "time", "signal"] }
+sha2 = "0.11.3"
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "process", "sync", "time", "signal"] }
 toml = "1.2.3"
-tracing = "0.1.44"
+tracing = "0.1.45"
 # The subscriber that writes the log out.
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 unicode-width = "0.2.3"
-url = "2.5.4"
+url = "2.5.9"
 
 # The desktop's own notification daemon, over D-Bus. Pure Rust, so the
 # tree keeps its freedom from a C toolchain, and on tokio, which is
@@ -52,4 +52,4 @@ url = "2.5.4"
 # no such daemon, and neither has Windows, so there the terminal is the
 # way out.
 [target.'cfg(target_os = "linux")'.dependencies]
-notify-rust = { version = "4.19.0", default-features = false, features = ["z-with-tokio"] }
+notify-rust = { version = "4.19.1", default-features = false, features = ["z-with-tokio"] }

@@ -6,6 +6,8 @@ versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-30
+
 ### Changed
 
 - Pictures in a chat are drawn from the average of what each cell
@@ -13,6 +15,18 @@ versions follow [semantic versioning](https://semver.org/).
   blend and not a mosaic. They are drawn in quadrant blocks, four
   pixels to a cell; `[ui] picture_style` can set `half` for the old
   two, or `braille` for eight, in dots.
+- The dependencies are moved up. Three of them needed a change in the
+  source: `rand` 0.10 moved `fill_bytes` off `RngCore` and onto
+  `Rng`. `base64` 0.23 and `sha2` 0.11 came in without one.
+
+### Fixed
+
+- The release pipeline never touches a published release. A tag moved
+  by hand points at a commit the pipeline never tagged, and the next
+  run found the release for it, published, and edited it back into a
+  draft: off the download page, with the notes a maintainer wrote
+  replaced by the changelog's. The draft job now asks whether the
+  release is a draft, and stops there if it is not.
 
 ## [0.1.0] - 2026-12-15
 
@@ -230,5 +244,6 @@ the source.
   nobody reads them in a window they are not looking at. Coming back to
   the window fetches them again.
 
-[Unreleased]: https://github.com/greysquirr3l/boomslang/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/greysquirr3l/boomslang/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/greysquirr3l/boomslang/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/greysquirr3l/boomslang/releases/tag/v0.1.0
