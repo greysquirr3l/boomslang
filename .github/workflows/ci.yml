@@ -35,22 +35,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # The interface is built on cornichon, which is taken from a
-      # checkout beside this one until a cornichon release carries the
-      # toolkit. The checkout lands beside this one, where the path
-      # dependency looks for it.
-      #
-      # The checkout action will not put it there: it refuses to
-      # write outside the workspace, and the sibling directory sits
-      # outside it. So the clone is made by hand, into the same place,
-      # at the same commit.
-      - name: Fetch cornichon
-        env:
-          CORNICHON_COMMIT: 04697d41c2301be8d053218bbe1e5cc53644479a
-        run: |
-          git clone --quiet https://github.com/greysquirr3l/cornichon.git ../cornichon
-          git -C ../cornichon checkout --quiet "$CORNICHON_COMMIT"
-
       # The toolchain is pinned in rust-toolchain.toml, and rustup
       # installs it when cargo asks for it.
       - name: Build

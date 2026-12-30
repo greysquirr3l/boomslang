@@ -304,20 +304,15 @@ archives and a `zip`, with a `sha256sum` file beside them.
 
 Four things about that are worth knowing before the first release runs.
 
-**The interface comes from a checkout beside the tree.** The client is built
-on [cornichon](https://github.com/greysquirr3l/cornichon), which is a path
-dependency (`../cornichon/crates/cornichon`) until a cornichon release
-carries the toolkit. The checkout action refuses to write outside the
-workspace, so the clone is made by hand, into the sibling directory the path
-dependency looks in, at a pinned commit:
-
-```bash
-git clone --quiet https://github.com/greysquirr3l/cornichon.git ../cornichon
-git -C ../cornichon checkout --quiet 04697d41c2301be8d053218bbe1e5cc53644479a
-```
-
-That commit is pinned on purpose. A moving reference would make the release
-binary depend on the day it was built.
+**The interface comes from crates.io.** The client is built on
+[cornichon](https://github.com/greysquirr3l/cornichon), which is a crate
+dependency, so the release workflow fetches it the way it fetches
+everything else. It used to be a path dependency taken from a checkout
+beside the tree, because no cornichon release carried the toolkit yet and
+the checkout action refuses to write outside the workspace. cornichon 0.2.1
+carries it, so the checkout and the sibling directory the path dependency
+looked in are both gone. The lock file pins the version, which is what
+keeps the release binary the same on the day it is built.
 
 **Every step says which shell it wants.** The default shell on a Windows
 runner is PowerShell, which reads `set -euo pipefail` as a variable

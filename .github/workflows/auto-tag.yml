@@ -38,10 +38,9 @@ jobs:
       - name: Resolve the version
         id: version
         # Read out of the manifest rather than through cargo, because
-        # `cargo metadata` resolves the workspace — and the interface is
-        # built on cornichon, which is a path dependency sitting beside this
-        # checkout and is not here yet. The version is a plain string in the
-        # manifest and needs no resolution.
+        # `cargo metadata` resolves the whole dependency tree, and the
+        # version is a plain string in the manifest that needs no
+        # resolution at all.
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"

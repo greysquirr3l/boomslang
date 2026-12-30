@@ -168,11 +168,10 @@ calls — is not implemented yet; Graph is what boomslang calls.
 ## Build
 
 boomslang's interface is built on
-[cornichon](https://github.com/greysquirr3l/cornichon), which it takes from a
-checkout beside this one until a cornichon release carries the toolkit:
+[cornichon](https://github.com/greysquirr3l/cornichon), which it takes from
+crates.io like any other dependency:
 
 ```bash
-git clone https://github.com/greysquirr3l/cornichon ../cornichon
 cargo build --release
 ./target/release/boomslang --help
 ```

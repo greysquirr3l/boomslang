@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "boomslang"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -469,7 +469,9 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cornichon"
-version = "0.2.0"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6505f867f8e1011bc8683ab422dcab1a204904a319df090cd632232f45d8541b"
 dependencies = [
  "crossterm",
  "ratatui",
