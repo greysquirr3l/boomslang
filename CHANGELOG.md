@@ -6,6 +6,21 @@ versions follow [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-30
+
+The interface comes from crates.io, so there is no checkout beside the
+tree to make.
+
+### Changed
+
+- cornichon is a crate dependency now, `0.2.1`, rather than a path
+  dependency taken from a checkout beside the tree. The checkout was
+  there because no cornichon release carried the toolkit yet, and
+  cornichon 0.2.1 does: the toast grows to fit what it has to say, and
+  the splash's rain draws from Latin glyphs. A fresh clone builds with
+  `cargo build` alone, and the release workflow no longer clones a
+  sibling repository to get the interface.
+
 ## [0.1.1] - 2026-12-30
 
 The first release after the first: the pictures come out as pictures
@@ -249,6 +264,7 @@ the source.
   nobody reads them in a window they are not looking at. Coming back to
   the window fetches them again.
 
-[Unreleased]: https://github.com/greysquirr3l/boomslang/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/greysquirr3l/boomslang/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/greysquirr3l/boomslang/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/greysquirr3l/boomslang/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/greysquirr3l/boomslang/releases/tag/v0.1.0
