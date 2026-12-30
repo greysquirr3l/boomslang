@@ -34,6 +34,14 @@ on:
 permissions:
   contents: read
 
+# The repository is named for `gh` outright. The `publish` job has no
+# checkout step, so `gh` has no git remote to read the repository from
+# and falls over with "failed to run git" before it says anything
+# useful. Naming it here covers every job, and the ones that do have a
+# checkout are unaffected by it.
+env:
+  GH_REPO: ${{ github.repository }}
+
 jobs:
   # The tag is not available as an input on `workflow_run` — there is no
   # `github.ref` pointing at it. It is derived from the commit the triggering
