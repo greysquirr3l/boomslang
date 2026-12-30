@@ -8,6 +8,11 @@ versions follow [semantic versioning](https://semver.org/).
 
 ## [0.1.1] - 2026-12-30
 
+The first release after the first: the pictures come out as pictures
+rather than as a mosaic, the dependencies are moved up, and the
+release pipeline no longer takes a published release off the download
+page when a tag is moved by hand.
+
 ### Changed
 
 - Pictures in a chat are drawn from the average of what each cell
